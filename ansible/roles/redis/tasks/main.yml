@@ -1,0 +1,28 @@
+- name: Redis password is set
+  ansible.builtin.assert:
+    that: redis_password | length >= 16
+    fail_msg: Set redis_password (16+ characters) in the environment's vault file.
+    quiet: true
+
+- name: Folder
+  ansible.builtin.file:
+    path: "{{ redis_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: Configuration
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ redis_dir }}/{{ item }}"
+    mode: "0644"
+  loop: [redis.conf, compose.yml]
+  register: redis_files
+  no_log: true
+
+- name: Redis up and healthy
+  community.docker.docker_compose_v2:
+    project_src: "{{ redis_dir }}"
+    state: present
+    wait: true
+    wait_timeout: 120
+    recreate: "{{ 'always' if redis_files.changed else 'auto' }}"

@@ -1,0 +1,60 @@
+# monitoring: metrics, logs and alerts for everything on the host.
+#
+#   Prometheus      scrapes metrics, evaluates recording + alert rules (15 days)
+#   Alertmanager    groups alerts and sends them (e-mail / webhook)
+#   Grafana         dashboards over Prometheus and Loki (provisioned as code)
+#   Loki            log store (30 days), queried from Grafana
+#   Grafana Alloy   ships container logs, nginx JSON logs and the systemd journal to Loki
+#   node-exporter   host CPU, memory, disk, network + textfile metrics
+#   cAdvisor        per-container CPU, memory, restarts
+#   postgres / redis / nginx exporters, blackbox (HTTPS probes, cert expiry)
+#
+# Nothing here listens on a public interface: Grafana is published through an
+# nginx site (role nginx) and everything else stays on 127.0.0.1 / the Docker network.
+monitoring_dir: /opt/platform/monitoring
+monitoring_network: "{{ docker_shared_network | default('platform') }}"
+monitoring_environment: "{{ deploy_environment | default('production') }}"
+monitoring_versions:
+  prometheus: v3.13.5          # LTS line, supported to July 2027
+  alertmanager: v0.28.1
+  grafana: 13.2.5
+  loki: 3.7.4
+  alloy: v1.22.0
+  node_exporter: v1.9.1
+  cadvisor: v0.49.1
+  postgres_exporter: v0.17.1
+  redis_exporter: v1.67.0
+  nginx_exporter: "1.4.2"
+  blackbox_exporter: v0.27.0
+monitoring_prometheus_retention: 15d
+monitoring_prometheus_retention_size: 10GB
+monitoring_loki_retention: 720h
+monitoring_scrape_interval: 15s
+
+# Grafana
+monitoring_grafana_admin_password: ""     # vault
+monitoring_grafana_root_url: ""           # e.g. https://grafana.example.com
+monitoring_grafana_port: 3000
+
+# Exporters for the data stores (off when the host has none).
+monitoring_postgres_enabled: true
+monitoring_postgres_password: "{{ postgres_monitor_password | default('') }}"
+monitoring_redis_enabled: true
+monitoring_redis_password: "{{ redis_password | default('') }}"
+monitoring_nginx_enabled: true
+monitoring_nginx_status_url: "http://127.0.0.1:{{ nginx_stub_status_port | default(8088) }}/stub_status"
+
+# Public URLs probed from inside the host (uptime + TLS certificate expiry).
+#   - { name: app, url: "https://app.example.com/" }
+monitoring_probes: []
+
+# Alert delivery. Leave both empty to only see alerts in Grafana/Alertmanager.
+monitoring_alert_email_to: ""
+monitoring_smtp: { host: "", port: 587, from: "", username: "", password: "" }
+# Generic webhook (Slack/Teams/Telegram bridge, PagerDuty…) receiving JSON.
+monitoring_alert_webhook_url: ""
+
+# Project-specific Prometheus rules and Grafana dashboards (paths on the
+# Ansible controller, i.e. in the project repo). Every *.yml / *.json inside is deployed.
+monitoring_extra_rules_dir: ""
+monitoring_extra_dashboards_dir: ""

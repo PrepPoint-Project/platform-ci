@@ -1,0 +1,8 @@
+# docker: Docker Engine + Compose plugin from Docker's apt repository.
+docker_users: ["{{ base_deploy_user | default('deploy') }}"]
+# Shared network: databases, apps and monitoring talk over it by container name.
+docker_shared_network: platform
+docker_log_max_size: 20m
+docker_log_max_file: "5"
+# Remove unused images older than this, weekly.
+docker_prune_until: 168h

@@ -1,0 +1,80 @@
+- name: Docker apt key
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: "0644"
+
+- name: Docker apt repository
+  ansible.builtin.apt_repository:
+    repo: >-
+      deb [arch={{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'amd64' }} signed-by=/etc/apt/keyrings/docker.asc]
+      https://download.docker.com/linux/ubuntu {{ ansible_facts.distribution_release }} stable
+    filename: docker
+    state: present
+
+- name: Docker Engine and Compose
+  ansible.builtin.apt:
+    name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+    state: present
+    update_cache: true
+
+- name: Daemon settings (log rotation, live restore)
+  ansible.builtin.template:
+    src: daemon.json.j2
+    dest: /etc/docker/daemon.json
+    mode: "0644"
+  notify: Restart docker
+
+- name: Docker running
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Users in the docker group
+  ansible.builtin.user:
+    name: "{{ item }}"
+    groups: [docker]
+    append: true
+  loop: "{{ docker_users }}"
+
+- name: Shared network
+  community.docker.docker_network:
+    name: "{{ docker_shared_network }}"
+    driver: bridge
+
+- name: Weekly prune of unused images
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ item.name }}
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: docker-prune.service
+      content: |
+        [Unit]
+        Description=Remove unused Docker images
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/bin/docker image prune --all --force --filter until={{ docker_prune_until }}
+        ExecStart=/usr/bin/docker builder prune --force --filter until={{ docker_prune_until }}
+    - name: docker-prune.timer
+      content: |
+        [Unit]
+        Description=Weekly Docker prune
+        [Timer]
+        OnCalendar=Sun 04:00
+        Persistent=true
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Enable the prune timer
+  ansible.builtin.systemd_service:
+    name: docker-prune.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Apply daemon changes now
+  ansible.builtin.meta: flush_handlers

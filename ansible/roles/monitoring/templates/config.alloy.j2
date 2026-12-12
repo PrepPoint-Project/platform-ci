@@ -1,0 +1,125 @@
+// Managed by Ansible (platform-ci role monitoring).
+// Grafana Alloy: collects logs and ships them to Loki.
+//
+// Labels are kept few and low-cardinality (env, host, service, container,
+// level, job); everything else (request_id, path, status…) stays in the log
+// line and is filtered at query time with `| json`.
+
+logging {
+  level  = "warn"
+  format = "json"
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+  external_labels = {
+    env  = "{{ monitoring_environment }}",
+    host = "{{ inventory_hostname }}",
+  }
+}
+
+// ---- Container logs (stdout/stderr of every container) --------------------
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+}
+
+discovery.relabel "containers" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  // Apps deployed by app_service carry platform.service (wins over compose).
+  rule {
+    source_labels = ["__meta_docker_container_label_platform_service"]
+    regex         = "(.+)"
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_platform_version"]
+    regex         = "(.+)"
+    target_label  = "version"
+  }
+}
+
+loki.source.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.docker.containers.targets
+  relabel_rules    = discovery.relabel.containers.rules
+  labels           = { job = "containers" }
+  forward_to       = [loki.process.containers.receiver]
+  refresh_interval = "15s"
+}
+
+loki.process "containers" {
+  // JSON logs (the Go services, Grafana, Loki…): lift the level into a label.
+  stage.json {
+    expressions = { level = "level", lvl = "lvl" }
+  }
+  stage.template {
+    source   = "level"
+    template = "{{ '{{' }} if .level {{ '}}' }}{{ '{{' }} ToLower .level {{ '}}' }}{{ '{{' }} else if .lvl {{ '}}' }}{{ '{{' }} ToLower .lvl {{ '}}' }}{{ '{{' }} end {{ '}}' }}"
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+// ---- nginx access logs (JSON) ----------------------------------------------
+local.file_match "nginx" {
+  path_targets = [{ "__path__" = "/var/log/nginx/access.json.log", job = "nginx", service = "nginx" }]
+}
+
+loki.source.file "nginx" {
+  targets    = local.file_match.nginx.targets
+  forward_to = [loki.process.nginx.receiver]
+}
+
+loki.process "nginx" {
+  stage.json {
+    expressions = { status = "status" }
+  }
+  // Status class as a label (2xx/3xx/4xx/5xx): bounded cardinality.
+  stage.regex {
+    source     = "status"
+    expression = "^(?P<status_class>\\d)"
+  }
+  stage.template {
+    source   = "status_class"
+    template = "{{ '{{' }} if .status_class {{ '}}' }}{{ '{{' }} .status_class {{ '}}' }}xx{{ '{{' }} end {{ '}}' }}"
+  }
+  stage.labels {
+    values = { status_class = "" }
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+// ---- systemd journal (sshd, fail2ban, docker, unattended-upgrades…) --------
+loki.relabel "journal" {
+  forward_to = []
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+loki.source.journal "system" {
+  path          = "/var/log/journal"
+  relabel_rules = loki.relabel.journal.rules
+  labels        = { job = "systemd-journal", service = "system" }
+  forward_to    = [loki.write.default.receiver]
+}

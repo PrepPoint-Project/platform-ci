@@ -1,0 +1,123 @@
+- name: Superuser password is set
+  ansible.builtin.assert:
+    that: postgres_superuser_password | length >= 16
+    fail_msg: Set postgres_superuser_password (16+ characters) in the environment's vault file.
+    quiet: true
+
+- name: Folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0750"
+  loop: ["{{ postgres_dir }}", "{{ postgres_backup_dir }}"]
+
+- name: Superuser password file
+  ansible.builtin.copy:
+    dest: "{{ postgres_dir }}/superuser_password"
+    content: "{{ postgres_superuser_password }}"
+    mode: "0644"   # read by the postgres user inside the container; folder is 0750
+  no_log: true
+
+- name: Compose file
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ postgres_dir }}/compose.yml"
+    mode: "0644"
+  register: postgres_compose
+
+- name: PostgreSQL up and healthy
+  community.docker.docker_compose_v2:
+    project_src: "{{ postgres_dir }}"
+    state: present
+    wait: true
+    wait_timeout: 180
+    recreate: "{{ 'always' if postgres_compose.changed else 'auto' }}"
+
+- name: Application logins and databases
+  ansible.builtin.shell: |
+    set -euo pipefail
+    docker exec -i postgres psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{{ item.user }}') THEN
+        CREATE ROLE "{{ item.user }}" LOGIN;
+      END IF;
+    END $$;
+    ALTER ROLE "{{ item.user }}" WITH LOGIN PASSWORD '{{ item.password | replace("'", "''") }}';
+    SELECT 'CREATE DATABASE "{{ item.name }}" OWNER "{{ item.user }}"'
+    WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '{{ item.name }}')\gexec
+    SQL
+  args:
+    executable: /bin/bash
+  loop: "{{ postgres_databases }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  changed_when: false
+
+- name: Extensions used by monitoring (pg_stat_statements)
+  ansible.builtin.command: >
+    docker exec postgres psql -U postgres -d {{ item.name }} -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"
+  loop: "{{ postgres_databases }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+
+- name: Monitoring login (read-only statistics)
+  when: postgres_monitor_password | length > 0
+  ansible.builtin.shell: |
+    set -euo pipefail
+    docker exec -i postgres psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres_exporter') THEN
+        CREATE ROLE postgres_exporter LOGIN;
+      END IF;
+    END $$;
+    ALTER ROLE postgres_exporter WITH LOGIN PASSWORD '{{ postgres_monitor_password | replace("'", "''") }}';
+    GRANT pg_monitor TO postgres_exporter;
+    SQL
+  args:
+    executable: /bin/bash
+  no_log: true
+  changed_when: false
+
+- name: Backup script
+  ansible.builtin.template:
+    src: pg-backup.sh.j2
+    dest: /usr/local/bin/pg-backup.sh
+    mode: "0750"
+
+- name: Backup service and timer
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ item.name }}
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: pg-backup.service
+      content: |
+        [Unit]
+        Description=PostgreSQL backup (pg_dump)
+        After=docker.service
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/bin/pg-backup.sh
+    - name: pg-backup.timer
+      content: |
+        [Unit]
+        Description=Daily PostgreSQL backup
+        [Timer]
+        OnCalendar=*-*-* {{ postgres_backup_time }}:00
+        Persistent=true
+        RandomizedDelaySec=5min
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Enable backups
+  ansible.builtin.systemd_service:
+    name: pg-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true

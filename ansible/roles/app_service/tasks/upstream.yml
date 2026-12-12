@@ -1,0 +1,13 @@
+# Render the upstream (optionally with one replica marked down) and reload
+# nginx. Also used by infra playbooks to (re)create the load balancer config.
+- name: nginx upstream for {{ app_name }}
+  ansible.builtin.template:
+    src: upstream.conf.j2
+    dest: "{{ app_upstream_file }}"
+    mode: "0644"
+  register: app_upstream
+
+- name: Reload nginx
+  ansible.builtin.shell: nginx -t && systemctl reload nginx
+  when: app_upstream is changed
+  changed_when: true

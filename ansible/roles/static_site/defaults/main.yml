@@ -1,0 +1,11 @@
+# static_site: atomic release of a static front end (e.g. a Vite bundle).
+# Each release unpacks into <root>/releases/<id>; the `current` symlink is
+# switched in one step, so visitors never see a half-copied site. Rolling back
+# is switching the symlink to an older release.
+site_name: ""
+site_root: /srv/www/{{ site_name }}
+site_bundle: ""            # path on the Ansible controller to bundle.tar.gz
+site_release_id: ""        # release id (folder name)
+site_keep_releases: 5
+site_rollback_to: ""       # release id to switch back to (no upload)
+site_textfile_dir: /var/lib/node_exporter/textfile

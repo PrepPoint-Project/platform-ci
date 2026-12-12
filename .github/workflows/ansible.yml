@@ -1,0 +1,204 @@
+# Reusable Ansible runner. Every infrastructure change and every deploy goes
+# through this one workflow, so all of them share the same SSH handling,
+# secrets, dry-run behaviour, concurrency lock and audit trail.
+#
+# The job runs inside a GitHub Environment (staging, production…): that is
+# where the SSH key and vault password live, and where approval rules
+# (required reviewers) stop production changes until someone signs off.
+#
+# Caller example:
+#   uses: OWNER/platform-ci/.github/workflows/ansible.yml@v1
+#   with: { environment: staging, playbook: deploy/ansible/playbooks/backend-infra.yml }
+#   secrets: inherit
+name: ansible
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub Environment (and inventory) name, e.g. staging or production
+        type: string
+        required: true
+      playbook:
+        description: Playbook path in the caller repo
+        type: string
+        required: true
+      inventory:
+        description: Inventory path; default deploy/ansible/inventories/<environment>
+        type: string
+        default: ""
+      check:
+        description: Dry run (--check --diff); nothing is changed on the servers
+        type: boolean
+        default: false
+      tags:
+        description: Only run these tags (comma separated), e.g. postgres,redis
+        type: string
+        default: ""
+      limit:
+        description: Limit to these hosts or groups
+        type: string
+        default: ""
+      extra-vars:
+        description: Extra variables as a JSON object
+        type: string
+        default: "{}"
+      artifact-name:
+        description: Download this workflow artifact first (e.g. a frontend bundle)
+        type: string
+        default: ""
+      artifact-path:
+        description: Where to put the artifact (relative to the workspace)
+        type: string
+        default: .artifacts
+      ansible-user:
+        description: SSH user (the bootstrap playbook uses root once)
+        type: string
+        default: deploy
+      ssh-key-secret:
+        description: Name of the environment secret holding the SSH private key
+        type: string
+        default: SSH_PRIVATE_KEY
+      platform-repository:
+        description: Repository that holds the shared Ansible roles
+        type: string
+        default: OWNER/platform-ci
+      platform-ref:
+        description: Tag or branch of platform-ci to use (pin a release tag)
+        type: string
+        default: v1
+      ansible-core-version:
+        type: string
+        default: "2.18.*"
+    outputs:
+      changed:
+        description: "true when Ansible changed something"
+        value: ${{ jobs.run.outputs.changed }}
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  run:
+    name: ${{ inputs.check && 'plan' || 'apply' }} ${{ inputs.playbook }} → ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    # One Ansible run per environment at a time (deploys and infra changes
+    # never overlap); queued runs wait instead of being cancelled.
+    concurrency:
+      group: ansible-${{ inputs.environment }}
+      cancel-in-progress: false
+    outputs:
+      changed: ${{ steps.play.outputs.changed }}
+    env:
+      ANSIBLE_FORCE_COLOR: "1"
+      ANSIBLE_STDOUT_CALLBACK: default
+      ANSIBLE_CALLBACK_RESULT_FORMAT: yaml
+      ANSIBLE_HOST_KEY_CHECKING: "True"
+      ANSIBLE_ROLES_PATH: ${{ github.workspace }}/.platform-ci/ansible/roles
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out shared roles (${{ inputs.platform-repository }}@${{ inputs.platform-ref }})
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.platform-repository }}
+          ref: ${{ inputs.platform-ref }}
+          path: .platform-ci
+          # Needed only when platform-ci is a private repository.
+          token: ${{ secrets.PLATFORM_CI_TOKEN || github.token }}
+
+      - uses: actions/download-artifact@v4
+        if: inputs.artifact-name != ''
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.artifact-path }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ansible
+        run: |
+          python -m pip install --quiet "ansible-core==${{ inputs.ansible-core-version }}"
+          req=deploy/ansible/requirements.yml
+          [ -f "$req" ] || req=.platform-ci/ansible/requirements.yml
+          ansible-galaxy collection install -r "$req"
+          ansible --version | head -1
+
+      - name: SSH key and known hosts
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets[inputs.ssh-key-secret] }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          if [ -z "$SSH_PRIVATE_KEY" ] || [ -z "$SSH_KNOWN_HOSTS" ]; then
+            echo "::error::Environment '${{ inputs.environment }}' needs secrets ${{ inputs.ssh-key-secret }} and SSH_KNOWN_HOSTS (see docs/CICD.md)"
+            exit 1
+          fi
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Vault password
+        env:
+          VAULT_PASSWORD: ${{ secrets.ANSIBLE_VAULT_PASSWORD }}
+        run: |
+          if [ -z "$VAULT_PASSWORD" ]; then
+            echo "::error::Environment '${{ inputs.environment }}' needs secret ANSIBLE_VAULT_PASSWORD"; exit 1
+          fi
+          printf '%s' "$VAULT_PASSWORD" > "$RUNNER_TEMP/vault-pass"
+          chmod 600 "$RUNNER_TEMP/vault-pass"
+
+      - id: play
+        name: ansible-playbook
+        env:
+          EXTRA_VARS: ${{ inputs.extra-vars }}
+          # Short-lived token (expires with this job) so the server can pull
+          # private images from ghcr.io without a stored credential.
+          REGISTRY_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+        run: |
+          inventory="${{ inputs.inventory }}"
+          [ -n "$inventory" ] || inventory="deploy/ansible/inventories/${{ inputs.environment }}"
+          printf '%s' "$EXTRA_VARS" > "$RUNNER_TEMP/extra-vars.json"
+          jq -n --arg t "$REGISTRY_TOKEN" --arg u "$REGISTRY_USER" \
+                --arg env "${{ inputs.environment }}" --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+                --arg ws "$GITHUB_WORKSPACE" \
+                '{registry_password:$t, registry_username:$u, deploy_environment:$env, deploy_run_url:$run, ci_workspace:$ws}' \
+                > "$RUNNER_TEMP/ci-vars.json"
+          chmod 600 "$RUNNER_TEMP/ci-vars.json"
+          args=(-i "$inventory" "${{ inputs.playbook }}"
+                --user "${{ inputs.ansible-user }}" --private-key ~/.ssh/id_deploy
+                --vault-password-file "$RUNNER_TEMP/vault-pass"
+                -e "@$RUNNER_TEMP/ci-vars.json" -e "@$RUNNER_TEMP/extra-vars.json" --diff)
+          [ "${{ inputs.check }}" = "true" ] && args+=(--check)
+          [ -n "${{ inputs.tags }}" ] && args+=(--tags "${{ inputs.tags }}")
+          [ -n "${{ inputs.limit }}" ] && args+=(--limit "${{ inputs.limit }}")
+          set -o pipefail
+          ansible-playbook "${args[@]}" | tee "$RUNNER_TEMP/ansible.log"
+          if grep -Eq 'changed=[1-9]' "$RUNNER_TEMP/ansible.log"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Ansible ${{ inputs.check && '(dry run)' || '' }}"
+            echo "- environment: \`${{ inputs.environment }}\`"
+            echo "- playbook: \`${{ inputs.playbook }}\`"
+            echo "- tags: \`${{ inputs.tags || 'all' }}\`"
+            echo '```'
+            sed -n '/PLAY RECAP/,$p' "$RUNNER_TEMP/ansible.log" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove credentials
+        if: always()
+        run: rm -f ~/.ssh/id_deploy "$RUNNER_TEMP/vault-pass" "$RUNNER_TEMP/ci-vars.json"

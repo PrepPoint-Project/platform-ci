@@ -1,0 +1,29 @@
+- name: Go toolchain on the host
+  when: golang_install | bool
+  block:
+    - name: Installed Go version
+      ansible.builtin.command: "{{ golang_root }}/bin/go env GOVERSION"
+      register: golang_current
+      changed_when: false
+      failed_when: false
+
+    - name: Download Go {{ golang_version }} (checksum from dl.google.com)
+      ansible.builtin.get_url:
+        url: https://dl.google.com/go/go{{ golang_version }}.linux-{{ golang_arch }}.tar.gz
+        dest: /tmp/go{{ golang_version }}.tar.gz
+        checksum: sha256:https://dl.google.com/go/go{{ golang_version }}.linux-{{ golang_arch }}.tar.gz.sha256
+        mode: "0644"
+      when: golang_current.stdout | default('') != 'go' + golang_version
+
+    - name: Replace the toolchain
+      ansible.builtin.shell: |
+        rm -rf {{ golang_root }}
+        tar -C {{ golang_root | dirname }} -xzf /tmp/go{{ golang_version }}.tar.gz
+      changed_when: true
+      when: golang_current.stdout | default('') != 'go' + golang_version
+
+    - name: Go on PATH for login shells
+      ansible.builtin.copy:
+        dest: /etc/profile.d/golang.sh
+        content: "export PATH=$PATH:{{ golang_root }}/bin\n"
+        mode: "0644"

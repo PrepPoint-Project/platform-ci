@@ -1,0 +1,32 @@
+# Managed by Ansible (platform-ci role redis).
+name: redis
+services:
+  redis:
+    image: {{ redis_image }}:{{ redis_version }}
+    container_name: redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - /usr/local/etc/redis/redis.conf
+    volumes:
+      - redisdata:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+    ports: ["127.0.0.1:{{ redis_host_port }}:6379"]
+    networks: [platform]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$(grep ^requirepass /usr/local/etc/redis/redis.conf | cut -d' ' -f2)\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    labels:
+      platform.service: redis
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  redisdata:
+    name: platform_redisdata
+
+networks:
+  platform:
+    name: {{ redis_network }}
+    external: true

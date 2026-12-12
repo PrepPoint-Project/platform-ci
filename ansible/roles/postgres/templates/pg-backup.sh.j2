@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Managed by Ansible (platform-ci role postgres).
+# Dumps every application database (custom format), keeps {{ postgres_backup_keep_days }} days,
+# and records success for monitoring (alert: PostgresBackupStale).
+set -euo pipefail
+dir="{{ postgres_backup_dir }}"
+ts="$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$dir"
+for db in {{ postgres_databases | map(attribute='name') | join(' ') }}; do
+  out="$dir/${db}-${ts}.dump"
+  docker exec postgres pg_dump -U postgres -Fc "$db" > "$out.tmp"
+  mv "$out.tmp" "$out"
+done
+find "$dir" -name '*.dump' -mtime +{{ postgres_backup_keep_days }} -delete
+{% if postgres_backup_offsite_command %}
+{{ postgres_backup_offsite_command | replace('{dir}', postgres_backup_dir) }}
+{% endif %}
+size=$(du -sb "$dir" | cut -f1)
+tmp="$(mktemp "{{ postgres_textfile_dir }}/.pg_backup.XXXXXX")"
+cat > "$tmp" <<METRICS
+# HELP postgres_backup_last_success_timestamp_seconds Last successful pg_dump run.
+# TYPE postgres_backup_last_success_timestamp_seconds gauge
+postgres_backup_last_success_timestamp_seconds $(date +%s)
+# HELP postgres_backup_dir_bytes Size of the local backup folder.
+# TYPE postgres_backup_dir_bytes gauge
+postgres_backup_dir_bytes $size
+METRICS
+chmod 644 "$tmp"
+mv "$tmp" "{{ postgres_textfile_dir }}/pg_backup.prom"

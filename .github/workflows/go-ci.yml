@@ -1,0 +1,117 @@
+# Reusable CI for a Go service: format, vet, lint, unit tests (race), coverage
+# and known-vulnerability scan. Called from a project workflow:
+#
+#   jobs:
+#     go:
+#       uses: OWNER/platform-ci/.github/workflows/go-ci.yml@v1
+#       with: { working-directory: backend }
+name: go-ci
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Folder that holds go.mod
+        type: string
+        default: "."
+      go-version:
+        description: Go version; empty = read from go.mod (go / toolchain line)
+        type: string
+        default: ""
+      lint:
+        description: Run golangci-lint
+        type: boolean
+        default: true
+      lint-blocking:
+        description: Fail the run on lint findings (turn on once the code base is clean)
+        type: boolean
+        default: false
+      govulncheck:
+        description: Fail on vulnerabilities reachable from the code (govulncheck)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: format, vet, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ inputs.go-version }}
+          go-version-file: ${{ inputs.go-version == '' && format('{0}/go.mod', inputs.working-directory) || '' }}
+          cache-dependency-path: ${{ inputs.working-directory }}/go.sum
+
+      - name: Download modules
+        run: go mod download
+
+      - name: go.mod and go.sum are tidy
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum || { echo "::error::run 'go mod tidy' and commit go.mod/go.sum"; exit 1; }
+
+      - name: gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then echo "::error::files need gofmt:"; echo "$out"; exit 1; fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: Unit tests (race detector, coverage)
+        run: go test -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-coverage
+          path: ${{ inputs.working-directory }}/coverage.out
+          retention-days: 14
+
+  lint:
+    name: golangci-lint
+    if: inputs.lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: ${{ !inputs.lint-blocking }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ inputs.go-version }}
+          go-version-file: ${{ inputs.go-version == '' && format('{0}/go.mod', inputs.working-directory) || '' }}
+          cache: false
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: latest
+          working-directory: ${{ inputs.working-directory }}
+
+  vulncheck:
+    name: govulncheck
+    if: inputs.govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ inputs.go-version }}
+          go-version-file: ${{ inputs.go-version == '' && format('{0}/go.mod', inputs.working-directory) || '' }}
+          cache-dependency-path: ${{ inputs.working-directory }}/go.sum
+      # Reports only vulnerabilities in code paths the program can reach.
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

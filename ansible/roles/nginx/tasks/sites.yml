@@ -1,0 +1,27 @@
+- name: Which sites already have a certificate
+  ansible.builtin.stat:
+    path: /etc/letsencrypt/live/{{ item.server_names[0] }}/fullchain.pem
+  loop: "{{ nginx_sites }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: nginx_cert_stat
+
+- name: Remember them
+  ansible.builtin.set_fact:
+    nginx_sites_with_cert: "{{ nginx_cert_stat.results | selectattr('stat.exists') | map(attribute='item.name') | list }}"
+
+- name: Site configurations
+  ansible.builtin.template:
+    src: site.conf.j2
+    dest: /etc/nginx/sites-enabled/{{ site.name }}.conf
+    mode: "0644"
+  loop: "{{ nginx_sites }}"
+  loop_control:
+    loop_var: site
+    label: "{{ site.name }}"
+  register: nginx_site_files
+
+- name: Test and reload nginx
+  ansible.builtin.shell: nginx -t && systemctl reload nginx
+  when: nginx_site_files is changed
+  changed_when: true

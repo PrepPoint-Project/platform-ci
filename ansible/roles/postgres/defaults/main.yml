@@ -1,0 +1,38 @@
+# postgres: PostgreSQL in a container on the shared network, with a data
+# volume, tuned settings, per-project databases, a monitoring login and
+# daily backups. Apps reach it as postgres:5432; the host as 127.0.0.1:5432.
+postgres_image: postgres
+postgres_version: "16.10-alpine"   # bump in the project's versions.yml
+postgres_dir: /opt/platform/postgres
+postgres_data_volume: platform_pgdata
+postgres_network: "{{ docker_shared_network | default('platform') }}"
+postgres_host_port: 5432
+postgres_superuser_password: ""          # vault
+# One database and login per application.
+#   - { name: testplatform, user: testplatform, password: "{{ vault_db_password }}" }
+postgres_databases: []
+postgres_monitor_password: ""            # vault; login used by postgres_exporter
+# Memory settings: defaults suit a 4 GB VPS shared with the apps.
+postgres_settings:
+  max_connections: 100
+  shared_buffers: 512MB
+  effective_cache_size: 1536MB
+  work_mem: 8MB
+  maintenance_work_mem: 128MB
+  wal_buffers: 16MB
+  random_page_cost: "1.1"
+  checkpoint_completion_target: "0.9"
+  log_min_duration_statement: 500ms
+  log_lock_waits: "on"
+  log_temp_files: "0"
+  log_autovacuum_min_duration: 1s
+  shared_preload_libraries: pg_stat_statements
+  pg_stat_statements.track: all
+  password_encryption: scram-sha-256
+# Backups: pg_dump of every database, daily, kept locally.
+postgres_backup_dir: /var/backups/postgres
+postgres_backup_keep_days: 14
+postgres_backup_time: "02:15"
+# Optional off-site copy, run after each backup (e.g. "rclone copy {dir} remote:bucket").
+postgres_backup_offsite_command: ""
+postgres_textfile_dir: /var/lib/node_exporter/textfile

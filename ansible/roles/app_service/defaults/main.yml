@@ -1,0 +1,29 @@
+# app_service: zero-downtime rolling deploy of a containerised HTTP service.
+# Runs N replicas on 127.0.0.1:<port> behind an nginx upstream. For each
+# replica in turn: take it out of the upstream, wait for in-flight requests,
+# replace the container, wait until /readyz answers 200, put it back. If a
+# replica does not become ready, it is rolled back to the previous image and
+# the deploy fails, leaving the old version serving.
+app_name: api
+app_image_ref: ""                # image@sha256:… (preferred) or image:tag
+app_version: ""                  # release id shown in metrics and logs
+app_replica_ports: [8081, 8082]
+app_container_port: 8080
+app_network: "{{ docker_shared_network | default('platform') }}"
+app_env: {}                      # environment variables; secrets come from the vault
+app_health_path: /readyz
+app_health_retries: 40           # x 3 s
+app_drain_seconds: 8
+app_stop_timeout: 30
+app_memory_limit: 512m
+app_cpus: "1.0"
+app_lb_method: least_conn
+# Monitoring: Prometheus file-based discovery and the scrape token.
+app_metrics_path: /metrics
+app_metrics_token: ""
+app_monitoring_dir: /opt/platform/monitoring
+app_textfile_dir: /var/lib/node_exporter/textfile
+app_environment: "{{ deploy_environment | default('unknown') }}"
+# Registry login for private images (the CI passes a short-lived token).
+app_registry: ghcr.io
+app_upstream_file: /etc/nginx/conf.d/upstream-{{ app_name }}.conf

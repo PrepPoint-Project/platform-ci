@@ -1,0 +1,92 @@
+# Managed by Ansible (platform-ci role monitoring).
+global:
+  scrape_interval: {{ monitoring_scrape_interval }}
+  evaluation_interval: {{ monitoring_scrape_interval }}
+  # Attached to alerts and remote writes; every scrape target also carries
+  # env so dashboards can filter stored series by environment.
+  external_labels:
+    env: {{ monitoring_environment }}
+    host: {{ inventory_hostname }}
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs: [{ targets: ["localhost:9090"], labels: { env: "{{ monitoring_environment }}" } }]
+
+  - job_name: alertmanager
+    static_configs: [{ targets: ["alertmanager:9093"], labels: { env: "{{ monitoring_environment }}" } }]
+
+  - job_name: loki
+    static_configs: [{ targets: ["loki:3100"], labels: { env: "{{ monitoring_environment }}" } }]
+
+  - job_name: alloy
+    static_configs: [{ targets: ["alloy:12345"], labels: { env: "{{ monitoring_environment }}" } }]
+
+  - job_name: grafana
+    static_configs: [{ targets: ["grafana:3000"], labels: { env: "{{ monitoring_environment }}" } }]
+
+  - job_name: node
+    static_configs: [{ targets: ["host.docker.internal:9100"], labels: { instance: "{{ inventory_hostname }}", env: "{{ monitoring_environment }}" } }]
+
+  - job_name: cadvisor
+    static_configs: [{ targets: ["cadvisor:8080"], labels: { env: "{{ monitoring_environment }}" } }]
+    metric_relabel_configs:
+      # Keep container series only (drop the per-cgroup system slices).
+      - source_labels: [name]
+        regex: ""
+        action: drop
+
+{% if monitoring_postgres_enabled %}
+  - job_name: postgres
+    static_configs: [{ targets: ["postgres-exporter:9187"], labels: { env: "{{ monitoring_environment }}" } }]
+{% endif %}
+
+{% if monitoring_redis_enabled %}
+  - job_name: redis
+    static_configs: [{ targets: ["redis-exporter:9121"], labels: { env: "{{ monitoring_environment }}" } }]
+{% endif %}
+
+{% if monitoring_nginx_enabled %}
+  - job_name: nginx
+    static_configs: [{ targets: ["host.docker.internal:9113"], labels: { instance: "{{ inventory_hostname }}", env: "{{ monitoring_environment }}" } }]
+{% endif %}
+
+  # Applications deployed with role app_service write their replicas to
+  # targets/<app>.json and their scrape token to secrets/<app>_metrics_token.
+{% for app in monitoring_apps | default([]) %}
+  - job_name: {{ app.name }}
+    metrics_path: {{ app.metrics_path | default('/metrics') }}
+{% if app.token | default(true) %}
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/secrets/{{ app.name }}_metrics_token
+{% endif %}
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/{{ app.name }}.json"]
+        refresh_interval: 30s
+{% endfor %}
+
+{% if monitoring_probes | length > 0 %}
+  - job_name: blackbox-https
+    metrics_path: /probe
+    params: { module: [http_2xx] }
+    static_configs:
+{% for p in monitoring_probes %}
+      - targets: ["{{ p.url }}"]
+        labels: { probe: "{{ p.name }}", env: "{{ monitoring_environment }}" }
+{% endfor %}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+{% endif %}

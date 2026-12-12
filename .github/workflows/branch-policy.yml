@@ -1,0 +1,77 @@
+# Reusable branch policy. Enforces the release flow:
+#
+#   Feature-<id>  --PR-->  release-<id>  --deploy, PVT-->  --PR-->  main
+#
+#   - every working branch is named Feature-<id>
+#   - Feature branches merge only into a release-<id> branch
+#   - only a release-<id> branch merges into main (after PVT on production)
+#   - main may be merged back into a release branch to pick up fixes
+#
+# Make the "branch policy" check required in the repository rulesets so a PR
+# that breaks the flow cannot be merged. Branch creation itself is limited by
+# the naming ruleset (see .github/rulesets in the project).
+name: branch-policy
+
+on:
+  workflow_call:
+    inputs:
+      feature-pattern:
+        description: Regex for working branches
+        type: string
+        default: '^Feature-[A-Za-z0-9][A-Za-z0-9._-]*$'
+      release-pattern:
+        description: Regex for release branches
+        type: string
+        default: '^release-[A-Za-z0-9][A-Za-z0-9._-]*$'
+      main-branch:
+        type: string
+        default: main
+      extra-heads-into-release:
+        description: Regex for other branches allowed into a release branch (bots); empty = none
+        type: string
+        default: '^(dependabot|renovate)/'
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    name: branch policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check branch names and merge direction
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          BASE: ${{ github.base_ref }}
+          FEATURE: ${{ inputs.feature-pattern }}
+          RELEASE: ${{ inputs.release-pattern }}
+          MAIN: ${{ inputs.main-branch }}
+          BOTS: ${{ inputs.extra-heads-into-release }}
+        run: |
+          fail() { echo "::error::$1"; echo "❌ $1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          is() { [[ "$1" =~ $2 ]]; }
+
+          if [ "$EVENT" = "pull_request" ]; then
+            echo "PR: $HEAD → $BASE"
+            if [ "$BASE" = "$MAIN" ]; then
+              is "$HEAD" "$RELEASE" || fail "Only release branches (release-<id>) may be merged into $MAIN; '$HEAD' may not."
+            elif is "$BASE" "$RELEASE"; then
+              if is "$HEAD" "$FEATURE" || [ "$HEAD" = "$MAIN" ]; then :;
+              elif [ -n "$BOTS" ] && is "$HEAD" "$BOTS"; then :;
+              else fail "Only Feature-<id> branches (or $MAIN, to pick up fixes) may be merged into '$BASE'; '$HEAD' may not."; fi
+            elif is "$BASE" "$FEATURE"; then
+              # Updating a feature branch from its release branch or main is fine.
+              if is "$HEAD" "$RELEASE" || [ "$HEAD" = "$MAIN" ]; then :;
+              else fail "Feature branches only take updates from a release branch or $MAIN."; fi
+            else
+              fail "PRs must target $MAIN, a release-<id> branch or a Feature-<id> branch; '$BASE' is none of these."
+            fi
+          else
+            echo "push: $HEAD"
+            if [ "$HEAD" = "$MAIN" ] || is "$HEAD" "$FEATURE" || is "$HEAD" "$RELEASE"; then :;
+            elif [ -n "$BOTS" ] && is "$HEAD" "$BOTS"; then :;
+            else fail "Branch '$HEAD' does not follow the naming rule: use Feature-<id> for work and release-<id> for releases."; fi
+          fi
+          echo "✅ branch policy OK ($EVENT: ${HEAD}${BASE:+ → $BASE})" | tee -a "$GITHUB_STEP_SUMMARY"

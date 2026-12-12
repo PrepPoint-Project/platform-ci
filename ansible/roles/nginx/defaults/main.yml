@@ -1,0 +1,37 @@
+# nginx: the edge web server and load balancer on each host. Serves static
+# front ends, proxies APIs to their container replicas (upstreams), issues and
+# renews Let's Encrypt certificates, writes JSON access logs for Loki and
+# exposes stub_status for the nginx exporter.
+nginx_tls_enabled: true
+nginx_tls_email: ""              # Let's Encrypt account e-mail (required with TLS)
+nginx_tls_staging_ca: false      # true = Let's Encrypt staging CA (testing, untrusted certs)
+nginx_www_root: /srv/www
+nginx_acme_root: /var/www/acme
+nginx_stub_status_port: 8088
+nginx_client_max_body_size: 10m
+nginx_worker_connections: 4096
+nginx_hsts_max_age: 31536000
+# Basic per-IP request limit in front of every proxied location (defence in
+# depth; the apps have their own limits). 0 disables.
+nginx_limit_req_rate: 20r/s
+nginx_limit_req_burst: 40
+
+# Upstreams (load-balanced backends). Apps deployed with role app_service
+# rewrite their own upstream file during rolling deploys; this list only
+# creates a placeholder so site configs pass `nginx -t` on a fresh server.
+#   - { name: api, servers: ["127.0.0.1:8081", "127.0.0.1:8082"] }
+nginx_upstreams: []
+
+# Sites. Example:
+#   - name: testplatform
+#     server_names: [app.example.com]
+#     tls: true
+#     static_root: /srv/www/testplatform/current   # SPA bundle (role static_site)
+#     spa: true                                    # unknown paths -> /index.html
+#     csp: "default-src 'self'; ..."
+#     noindex: false                               # true on staging
+#     basic_auth_users: []                         # [{name, password}] e.g. to hide staging
+#     locations:
+#       - { path: /api/, upstream: api }
+#       - { path: /, proxy_pass: "http://127.0.0.1:3000", websocket: true }
+nginx_sites: []

@@ -1,0 +1,78 @@
+- name: Image to deploy is given
+  ansible.builtin.assert:
+    that: app_image_ref | length > 0
+    fail_msg: Pass app_image_ref (image@sha256:… from the build job).
+    quiet: true
+
+- name: Log in to the registry (short-lived CI token)
+  community.docker.docker_login:
+    registry_url: "{{ app_registry }}"
+    username: "{{ registry_username }}"
+    password: "{{ registry_password }}"
+  when: registry_password | default('') | length > 0
+  no_log: true
+
+- name: Pull {{ app_image_ref }}
+  community.docker.docker_image_pull:
+    name: "{{ app_image_ref }}"
+
+- name: Image the first replica runs now (rollback target)
+  community.docker.docker_container_info:
+    name: "{{ app_name }}-1"
+  register: app_first_replica
+
+- name: Remember it
+  ansible.builtin.set_fact:
+    app_previous_image: "{{ app_first_replica.container.Config.Image if app_first_replica.exists else '' }}"
+
+- name: Rolling update, one replica at a time
+  ansible.builtin.include_tasks: replica.yml
+  loop: "{{ app_replica_ports }}"
+  loop_control:
+    loop_var: replica_port
+    index_var: replica_zero_index
+    label: "{{ app_name }} replica on :{{ replica_port }}"
+  vars:
+    replica_index: "{{ replica_zero_index + 1 }}"
+
+- name: Remove replicas beyond the configured count
+  community.docker.docker_container:
+    name: "{{ app_name }}-{{ item }}"
+    state: absent
+  loop: "{{ range(app_replica_ports | length + 1, app_replica_ports | length + 4) | list }}"
+
+- name: Monitoring folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: ["{{ app_monitoring_dir }}/targets", "{{ app_monitoring_dir }}/secrets", "{{ app_textfile_dir }}"]
+
+- name: Prometheus targets for {{ app_name }}
+  ansible.builtin.template:
+    src: targets.json.j2
+    dest: "{{ app_monitoring_dir }}/targets/{{ app_name }}.json"
+    mode: "0644"
+
+- name: Metrics token for Prometheus
+  ansible.builtin.copy:
+    dest: "{{ app_monitoring_dir }}/secrets/{{ app_name }}_metrics_token"
+    content: "{{ app_metrics_token }}"
+    mode: "0644"
+  when: app_metrics_token | length > 0
+  no_log: true
+
+- name: Deploy marker (Grafana shows deploys on graphs)
+  ansible.builtin.copy:
+    dest: "{{ app_textfile_dir }}/deploy_{{ app_name }}.prom"
+    mode: "0644"
+    content: |
+      # HELP platform_deploy_timestamp_seconds When a service was last deployed.
+      # TYPE platform_deploy_timestamp_seconds gauge
+      platform_deploy_timestamp_seconds{service="{{ app_name }}",version="{{ app_version }}"} {{ ansible_facts.date_time.epoch }}
+
+- name: Log out of the registry
+  community.docker.docker_login:
+    registry_url: "{{ app_registry }}"
+    state: absent
+  when: registry_password | default('') | length > 0

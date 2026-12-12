@@ -1,0 +1,65 @@
+# Reusable post-deploy verification. Runs a project-supplied Node script
+# against a deployed environment:
+#   - on staging: the full regression suite (creates test data)
+#   - on production: PVT, the production verification tests (read-only checks
+#     that never create data)
+# The script gets BASE_URL, EXPECTED_VERSION and anything in `env-json`.
+name: verify
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      base-url:
+        description: Public URL of the environment, e.g. https://app.example.com
+        type: string
+        required: true
+      script:
+        description: Node script in the caller repo, e.g. qa/pvt.mjs
+        type: string
+        required: true
+      expected-version:
+        description: Version the environment must report (empty = do not check)
+        type: string
+        default: ""
+      node-version:
+        type: string
+        default: "22"
+      retries:
+        description: Attempts before failing (gives a fresh deploy time to settle)
+        type: number
+        default: 3
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.base-url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Run ${{ inputs.script }}
+        env:
+          BASE_URL: ${{ inputs.base-url }}
+          EXPECTED_VERSION: ${{ inputs.expected-version }}
+          # Credentials the checks may need (e.g. a PVT admin), from the environment's secrets.
+          PVT_ADMIN_EMAIL: ${{ secrets.PVT_ADMIN_EMAIL }}
+          PVT_ADMIN_PASSWORD: ${{ secrets.PVT_ADMIN_PASSWORD }}
+          METRICS_TOKEN: ${{ secrets.METRICS_TOKEN }}
+        run: |
+          n=0
+          until node "${{ inputs.script }}"; do
+            n=$((n+1))
+            if [ "$n" -ge "${{ inputs.retries }}" ]; then echo "::error::verification failed after $n attempts"; exit 1; fi
+            echo "attempt $n failed, retrying in 20s"; sleep 20
+          done

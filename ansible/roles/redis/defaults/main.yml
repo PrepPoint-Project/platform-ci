@@ -1,0 +1,12 @@
+# redis: Redis in a container on the shared network, password protected,
+# persisted (AOF) and memory capped. Apps reach it as redis:6379.
+redis_image: redis
+redis_version: "7.4-alpine"
+redis_dir: /opt/platform/redis
+redis_network: "{{ docker_shared_network | default('platform') }}"
+redis_host_port: 6379
+redis_password: ""        # vault
+redis_maxmemory: 256mb
+# volatile-lru evicts only keys with a TTL. Rate-limit windows, caches and the
+# logout list all have TTLs; an alert fires well before memory runs out.
+redis_maxmemory_policy: volatile-lru

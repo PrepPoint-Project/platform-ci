@@ -1,0 +1,14 @@
+# Managed by Ansible (platform-ci role redis).
+bind 0.0.0.0
+protected-mode yes
+port 6379
+requirepass {{ redis_password }}
+appendonly yes
+appendfsync everysec
+maxmemory {{ redis_maxmemory }}
+maxmemory-policy {{ redis_maxmemory_policy }}
+# Dangerous commands are renamed away; apps never need them.
+rename-command FLUSHALL ""
+rename-command FLUSHDB ""
+rename-command DEBUG ""
+rename-command CONFIG ""

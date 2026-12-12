@@ -1,0 +1,9 @@
+# Managed by Ansible (platform-ci role nginx). Placeholder: the app_service
+# role rewrites this file with the live replicas on every deploy.
+upstream {{ item.name }} {
+    least_conn;
+{% for s in item.servers %}
+    server {{ s }} max_fails=3 fail_timeout=10s;
+{% endfor %}
+    keepalive 32;
+}

@@ -1,0 +1,200 @@
+# Generic alert rules for every platform host (platform-ci role monitoring).
+# Severity: critical = act now (user-facing or data at risk); warning = act today.
+groups:
+  - name: host
+    rules:
+      - alert: HostDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Host {{ $labels.instance }} is not reporting metrics"
+          description: "node-exporter has been unreachable for 2 minutes."
+
+      - alert: HostDiskWillFillIn24h
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}[6h], 24*3600) < 0
+          and node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes < 0.25
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} will be full within 24 h"
+
+      - alert: HostDiskAlmostFull
+        expr: node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes < 0.10
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} has less than 10% free"
+
+      - alert: HostMemoryPressure
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Less than 10% memory available on {{ $labels.instance }}"
+
+      - alert: HostOomKills
+        expr: increase(node_vmstat_oom_kill[15m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "The kernel killed a process for lack of memory"
+
+      - alert: HostHighCpu
+        expr: 1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.90
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "CPU above 90% for 15 minutes on {{ $labels.instance }}"
+
+      - alert: HostClockSkew
+        expr: abs(node_timex_offset_seconds) > 0.5
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "System clock is off by more than 0.5 s (TLS and tokens depend on it)"
+
+      - alert: HostSystemdUnitFailed
+        expr: node_systemd_unit_state{state="failed"} == 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "systemd unit {{ $labels.name }} failed"
+
+      - alert: OSRebootRequired
+        expr: os_reboot_required == 1
+        for: 24h
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.instance }} needs a reboot for 24 h (run the infra pipeline, component os_patch)"
+
+      - alert: OSSecurityUpdatesPending
+        expr: os_updates_pending{type="security"} > 0
+        for: 72h
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} security updates pending for 3 days"
+
+  - name: containers
+    rules:
+      - alert: ContainerRestarting
+        expr: changes(container_start_time_seconds{name!=""}[15m]) > 2
+        labels: { severity: warning }
+        annotations:
+          summary: "Container {{ $labels.name }} restarted more than twice in 15 minutes"
+
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          container_memory_working_set_bytes{name!=""}
+            / (container_spec_memory_limit_bytes{name!=""} > 0) > 0.90
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Container {{ $labels.name }} uses over 90% of its memory limit"
+
+  - name: data-stores
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "PostgreSQL is not answering"
+
+      - alert: PostgresConnectionsHigh
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.80
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "PostgreSQL connections above 80% of max_connections"
+
+      - alert: PostgresDeadlocks
+        expr: increase(pg_stat_database_deadlocks[10m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Deadlocks in database {{ $labels.datname }}"
+
+      - alert: PostgresBackupStale
+        expr: time() - postgres_backup_last_success_timestamp_seconds > 26 * 3600
+        for: 15m
+        labels: { severity: critical }
+        annotations:
+          summary: "No successful PostgreSQL backup for more than 26 hours"
+
+      - alert: PostgresBackupMissing
+        expr: absent(postgres_backup_last_success_timestamp_seconds) and on() (pg_up == 1)
+        for: 26h
+        labels: { severity: warning }
+        annotations:
+          summary: "PostgreSQL backups have never reported success"
+
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Redis is not answering (rate limits and logout list are failing open)"
+
+      - alert: RedisMemoryHigh
+        expr: redis_memory_used_bytes / (redis_memory_max_bytes > 0) > 0.80
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Redis uses over 80% of maxmemory; keys with a TTL will be evicted"
+
+      - alert: RedisRejectedConnections
+        expr: increase(redis_rejected_connections_total[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Redis rejected connections"
+
+  - name: edge
+    rules:
+      - alert: NginxDown
+        expr: nginx_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "nginx is not running"
+
+      - alert: ProbeFailed
+        expr: probe_success == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.instance }} is unreachable from the server"
+
+      - alert: TLSCertificateExpiresSoon
+        expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < 14
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "TLS certificate for {{ $labels.instance }} expires in {{ $value | humanize }} days (renewal is failing)"
+
+  - name: monitoring
+    rules:
+      - alert: TargetDown
+        expr: up{job!="node"} == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Prometheus cannot scrape {{ $labels.job }} ({{ $labels.instance }})"
+
+      - alert: PrometheusRuleFailures
+        expr: increase(prometheus_rule_evaluation_failures_total[10m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Prometheus rule evaluation is failing"
+
+      - alert: LokiRequestErrors
+        expr: sum(rate(loki_request_duration_seconds_count{status_code=~"5.."}[5m])) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Loki is answering with errors (logs may be missing)"
+
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: none }
+        annotations:
+          summary: "Always firing; proves the alerting pipeline works end to end"

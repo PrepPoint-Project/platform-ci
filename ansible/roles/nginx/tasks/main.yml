@@ -1,0 +1,119 @@
+- name: nginx and certbot
+  ansible.builtin.apt:
+    name: [nginx, certbot, python3-passlib]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  tags: [nginx, tls]
+
+- name: Folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ nginx_www_root }}"
+    - "{{ nginx_acme_root }}"
+    - /etc/nginx/snippets
+    - /etc/nginx/sites-enabled
+    - /etc/nginx/conf.d
+    - /etc/nginx/htpasswd
+  tags: [nginx]
+
+- name: Main configuration and snippets
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "0644"
+  loop:
+    - { src: nginx.conf.j2, dest: /etc/nginx/nginx.conf }
+    - { src: status.conf.j2, dest: /etc/nginx/conf.d/00-status.conf }
+  notify: Reload nginx
+  tags: [nginx]
+
+- name: Snippets
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: /etc/nginx/snippets/{{ item }}
+    mode: "0644"
+  loop: [security-headers.conf, proxy.conf]
+  notify: Reload nginx
+  tags: [nginx]
+
+- name: Remove the distribution default site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx
+  tags: [nginx]
+
+- name: Upstream placeholders (apps replace them on deploy)
+  ansible.builtin.template:
+    src: upstream.conf.j2
+    dest: /etc/nginx/conf.d/upstream-{{ item.name }}.conf
+    mode: "0644"
+    force: false
+  loop: "{{ nginx_upstreams }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Reload nginx
+  tags: [nginx]
+
+- name: Basic-auth users
+  community.general.htpasswd:
+    path: /etc/nginx/htpasswd/{{ item.0.name }}
+    name: "{{ item.1.name }}"
+    password: "{{ item.1.password }}"
+    owner: root
+    group: www-data
+    mode: "0640"
+  loop: "{{ nginx_sites | subelements('basic_auth_users', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.name }}/{{ item.1.name }}"
+  no_log: true
+  tags: [nginx]
+
+- name: Sites (first pass, with the certificates that exist)
+  ansible.builtin.include_tasks: sites.yml
+  tags: [nginx, tls]
+
+- name: Certificates
+  when: nginx_tls_enabled | bool
+  tags: [tls]
+  block:
+    - name: TLS needs an e-mail for Let's Encrypt
+      ansible.builtin.assert:
+        that: nginx_tls_email | length > 0
+        fail_msg: Set nginx_tls_email (Let's Encrypt account) or nginx_tls_enabled=false.
+        quiet: true
+
+    - name: Obtain missing certificates (webroot)
+      ansible.builtin.command: >
+        certbot certonly --webroot -w {{ nginx_acme_root }}
+        --non-interactive --agree-tos --email {{ nginx_tls_email }}
+        {{ '--test-cert' if nginx_tls_staging_ca else '' }}
+        --cert-name {{ item.server_names[0] }}
+        {% for n in item.server_names %}-d {{ n }} {% endfor %}
+      args:
+        creates: /etc/letsencrypt/live/{{ item.server_names[0] }}/fullchain.pem
+      loop: "{{ nginx_sites | selectattr('tls', 'undefined') | list + nginx_sites | selectattr('tls', 'defined') | selectattr('tls') | list }}"
+      loop_control:
+        label: "{{ item.server_names | join(', ') }}"
+      register: nginx_certbot
+
+    - name: Reload nginx after certificate renewals
+      ansible.builtin.copy:
+        dest: /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+        content: "#!/bin/sh\nsystemctl reload nginx\n"
+        mode: "0755"
+
+    - name: Sites (second pass, now with TLS)
+      ansible.builtin.include_tasks: sites.yml
+      when: nginx_certbot is changed
+
+- name: nginx running
+  ansible.builtin.systemd_service:
+    name: nginx
+    enabled: true
+    state: started
+  tags: [nginx]

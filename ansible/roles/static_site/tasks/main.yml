@@ -1,0 +1,71 @@
+- name: Site name and release are given
+  ansible.builtin.assert:
+    that:
+      - site_name | length > 0
+      - site_rollback_to | length > 0 or (site_bundle | length > 0 and site_release_id | length > 0)
+    fail_msg: Pass site_name and either site_rollback_to or site_bundle + site_release_id.
+    quiet: true
+
+- name: Release folder
+  ansible.builtin.set_fact:
+    site_target: "{{ site_root }}/releases/{{ site_rollback_to if site_rollback_to else site_release_id }}"
+
+- name: Folders
+  ansible.builtin.file:
+    path: "{{ site_root }}/releases"
+    state: directory
+    mode: "0755"
+
+- name: Unpack the bundle
+  when: not site_rollback_to
+  block:
+    - name: Release folder
+      ansible.builtin.file:
+        path: "{{ site_target }}"
+        state: directory
+        mode: "0755"
+    - name: Unpack
+      ansible.builtin.unarchive:
+        src: "{{ site_bundle }}"
+        dest: "{{ site_target }}"
+        owner: root
+        group: www-data
+        mode: "u=rwX,g=rX,o=rX"
+
+- name: The release has an index.html
+  ansible.builtin.stat:
+    path: "{{ site_target }}/index.html"
+  register: site_index
+  failed_when: not site_index.stat.exists
+
+- name: Switch `current` to {{ site_target | basename }} (atomic)
+  ansible.builtin.shell: |
+    set -e
+    ln -sfn "{{ site_target }}" "{{ site_root }}/current.tmp"
+    mv -Tf "{{ site_root }}/current.tmp" "{{ site_root }}/current"
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Old releases
+  ansible.builtin.shell: |
+    set -o pipefail
+    ls -1dt {{ site_root }}/releases/*/ | tail -n +{{ site_keep_releases + 1 }} | grep -v "{{ site_target }}/" || true
+  args:
+    executable: /bin/bash
+  register: site_old
+  changed_when: false
+
+- name: Remove old releases (keeps {{ site_keep_releases }})
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ site_old.stdout_lines }}"
+
+- name: Release marker for monitoring
+  ansible.builtin.copy:
+    dest: "{{ site_textfile_dir }}/deploy_{{ site_name }}.prom"
+    mode: "0644"
+    content: |
+      # HELP platform_deploy_timestamp_seconds When a service was last deployed.
+      # TYPE platform_deploy_timestamp_seconds gauge
+      platform_deploy_timestamp_seconds{service="{{ site_name }}",version="{{ site_target | basename }}"} {{ ansible_facts.date_time.epoch }}

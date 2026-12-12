@@ -1,0 +1,105 @@
+# Reusable CI for a Node/Vite front end: install (lockfile), type-check, tests,
+# production build and a dependency audit. The built bundle is uploaded as a
+# tarball artifact so the same bytes are deployed to staging and production
+# ("build once, deploy many").
+name: node-ci
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: "."
+      node-version:
+        description: Node.js major version
+        type: string
+        default: "22"
+      typecheck-script:
+        description: npm script that type-checks (empty = skip)
+        type: string
+        default: typecheck
+      test-script:
+        description: npm script that runs unit tests (empty = skip)
+        type: string
+        default: ""
+      build-script:
+        type: string
+        default: build
+      dist-dir:
+        description: Build output folder, relative to working-directory
+        type: string
+        default: dist
+      audit-level:
+        description: npm audit threshold for production dependencies (low|moderate|high|critical; empty = skip)
+        type: string
+        default: high
+      artifact-name:
+        description: Upload the built bundle under this artifact name (empty = no upload)
+        type: string
+        default: ""
+      version:
+        description: Release id written to dist/version.json (shown by PVT and monitoring)
+        type: string
+        default: ""
+    outputs:
+      artifact-name:
+        value: ${{ inputs.artifact-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: typecheck, test, build, audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install (exactly the lockfile)
+        run: npm ci --no-audit --no-fund
+
+      - name: Type-check
+        if: inputs.typecheck-script != ''
+        run: npm run ${{ inputs.typecheck-script }}
+
+      - name: Unit tests
+        if: inputs.test-script != ''
+        run: npm run ${{ inputs.test-script }}
+
+      - name: Production build
+        run: npm run ${{ inputs.build-script }}
+
+      - name: Stamp version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+          DIST: ${{ inputs.dist-dir }}
+        run: |
+          printf '{"version":"%s","commit":"%s","built_at":"%s"}\n' \
+            "$VERSION" "${GITHUB_SHA::12}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DIST/version.json"
+
+      - name: Audit production dependencies
+        if: inputs.audit-level != ''
+        run: npm audit --omit=dev --audit-level=${{ inputs.audit-level }}
+
+      - name: Package bundle
+        if: inputs.artifact-name != ''
+        run: tar -C "${{ inputs.dist-dir }}" -czf "$RUNNER_TEMP/bundle.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.artifact-name != ''
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/bundle.tar.gz
+          retention-days: 30
+          if-no-files-found: error

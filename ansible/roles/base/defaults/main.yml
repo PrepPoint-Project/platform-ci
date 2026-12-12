@@ -1,0 +1,44 @@
+# base: hardening and housekeeping every server gets (Ubuntu 24.04 LTS).
+base_timezone: Etc/UTC
+base_deploy_user: deploy
+# Public SSH keys allowed to log in as the deploy user (CI key + admins).
+base_deploy_authorized_keys: []
+base_ssh_port: 22
+base_packages:
+  - ca-certificates
+  - curl
+  - gnupg
+  - jq
+  - unzip
+  - htop
+  - chrony
+  - fail2ban
+  - ufw
+  - unattended-upgrades
+  - apt-listchanges
+  - needrestart
+  - logrotate
+  - python3-docker
+  - acl
+# Public ports. Everything else is closed; services listen on 127.0.0.1.
+base_firewall_allowed_tcp: [22, 80, 443]
+# Containers (Prometheus) may reach host-network exporters on these ports.
+base_firewall_container_subnets: ["172.16.0.0/12"]
+base_firewall_container_ports: [9100, 9113]
+base_swap_size_mb: 2048
+# unattended-upgrades: security updates are applied automatically every day;
+# everything else waits for the os_patch pipeline run.
+base_unattended_auto_reboot: false
+base_unattended_reboot_time: "03:30"
+base_journald_max_use: 1G
+# node_exporter textfile collector: scripts drop *.prom files here
+# (pending updates, reboot required, backups, deploy markers).
+base_textfile_dir: /var/lib/node_exporter/textfile
+base_sysctl:
+  vm.swappiness: 10
+  net.core.somaxconn: 4096
+  net.ipv4.tcp_syncookies: 1
+  net.ipv4.conf.all.rp_filter: 1
+  net.ipv4.conf.all.accept_redirects: 0
+  net.ipv4.conf.all.send_redirects: 0
+  kernel.kptr_restrict: 2

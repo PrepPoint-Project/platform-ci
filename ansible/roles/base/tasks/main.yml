@@ -1,0 +1,174 @@
+- name: Packages
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Time zone
+  community.general.timezone:
+    name: "{{ base_timezone }}"
+
+- name: Deploy user
+  ansible.builtin.user:
+    name: "{{ base_deploy_user }}"
+    shell: /bin/bash
+    groups: [sudo]
+    append: true
+    create_home: true
+
+- name: Deploy user may sudo without a password (automation)
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/90-{{ base_deploy_user }}
+    content: "{{ base_deploy_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    mode: "0440"
+    validate: visudo -cf %s
+
+- name: Authorized SSH keys for the deploy user
+  ansible.posix.authorized_key:
+    user: "{{ base_deploy_user }}"
+    key: "{{ base_deploy_authorized_keys | join('\n') }}"
+    exclusive: true
+  when: base_deploy_authorized_keys | length > 0
+
+- name: SSH hardening (keys only, no root login)
+  ansible.builtin.template:
+    src: sshd-hardening.conf.j2
+    dest: /etc/ssh/sshd_config.d/10-hardening.conf
+    mode: "0644"
+  notify: Validate and reload sshd
+
+- name: Firewall defaults
+  community.general.ufw:
+    direction: "{{ item.direction }}"
+    policy: "{{ item.policy }}"
+  loop:
+    - { direction: incoming, policy: deny }
+    - { direction: outgoing, policy: allow }
+  loop_control:
+    label: "{{ item.direction }}={{ item.policy }}"
+
+- name: Firewall - public ports
+  community.general.ufw:
+    rule: allow
+    port: "{{ item | string }}"
+    proto: tcp
+  loop: "{{ base_firewall_allowed_tcp }}"
+
+- name: Firewall - containers may scrape host-network exporters
+  community.general.ufw:
+    rule: allow
+    from_ip: "{{ item.0 }}"
+    port: "{{ item.1 | string }}"
+    proto: tcp
+  loop: "{{ base_firewall_container_subnets | product(base_firewall_container_ports) | list }}"
+
+- name: Firewall on
+  community.general.ufw:
+    state: enabled
+
+- name: fail2ban for SSH
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.d/sshd.local
+    content: |
+      [sshd]
+      enabled = true
+      port = {{ base_ssh_port }}
+      maxretry = 5
+      findtime = 10m
+      bantime = 1h
+    mode: "0644"
+  notify: Restart fail2ban
+
+- name: Automatic security updates
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: /etc/apt/apt.conf.d/{{ item }}
+    mode: "0644"
+  loop: [20auto-upgrades, 52unattended-upgrades-local]
+
+- name: journald size limit
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/10-size.conf
+    content: |
+      [Journal]
+      SystemMaxUse={{ base_journald_max_use }}
+      Compress=yes
+    mode: "0644"
+  notify: Restart journald
+
+- name: Kernel settings
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value | string }}"
+    sysctl_file: /etc/sysctl.d/90-platform.conf
+    reload: true
+  loop: "{{ base_sysctl | dict2items }}"
+
+- name: Swap file
+  when: base_swap_size_mb | int > 0 and (ansible_facts.swaptotal_mb | default(0) | int) == 0
+  block:
+    - name: Create swap file
+      ansible.builtin.command: fallocate -l {{ base_swap_size_mb }}M /swapfile
+      args:
+        creates: /swapfile
+    - name: Swap file permissions
+      ansible.builtin.file:
+        path: /swapfile
+        mode: "0600"
+    - name: Format and enable swap
+      ansible.builtin.shell: mkswap /swapfile && swapon /swapfile
+      changed_when: true
+    - name: Swap at boot
+      ansible.posix.mount:
+        src: /swapfile
+        path: none
+        fstype: swap
+        opts: sw
+        state: present
+
+- name: Textfile collector folder (host metrics written by scripts)
+  ansible.builtin.file:
+    path: "{{ base_textfile_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Metrics script - pending updates and reboot-required
+  ansible.builtin.copy:
+    src: os-update-metrics.sh
+    dest: /usr/local/bin/os-update-metrics.sh
+    mode: "0755"
+
+- name: Timer for the update metrics
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/{{ item.name }}
+    content: "{{ item.content }}"
+    mode: "0644"
+  loop:
+    - name: os-update-metrics.service
+      content: |
+        [Unit]
+        Description=Write OS update metrics for node_exporter
+        [Service]
+        Type=oneshot
+        Environment=TEXTFILE_DIR={{ base_textfile_dir }}
+        ExecStart=/usr/local/bin/os-update-metrics.sh
+    - name: os-update-metrics.timer
+      content: |
+        [Unit]
+        Description=OS update metrics every 30 minutes
+        [Timer]
+        OnBootSec=2min
+        OnUnitActiveSec=30min
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Reload systemd
+
+- name: Enable the update-metrics timer
+  ansible.builtin.systemd_service:
+    name: os-update-metrics.timer
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -1,0 +1,192 @@
+# Managed by Ansible (platform-ci role monitoring).
+name: monitoring
+
+x-defaults: &defaults
+  restart: unless-stopped
+  networks: [platform]
+  security_opt: ["no-new-privileges:true"]
+  labels:
+    platform.service: monitoring
+
+services:
+  prometheus:
+    <<: *defaults
+    image: prom/prometheus:{{ monitoring_versions.prometheus }}
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time={{ monitoring_prometheus_retention }}
+      - --storage.tsdb.retention.size={{ monitoring_prometheus_retention_size }}
+      - --web.enable-lifecycle
+      - --web.external-url=http://localhost:9090
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - ./targets:/etc/prometheus/targets:ro
+      - ./secrets:/etc/prometheus/secrets:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  alertmanager:
+    <<: *defaults
+    image: prom/alertmanager:{{ monitoring_versions.alertmanager }}
+    container_name: alertmanager
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager:/etc/alertmanager:ro
+      - alertmanager-data:/alertmanager
+    ports: ["127.0.0.1:9093:9093"]
+
+  loki:
+    <<: *defaults
+    image: grafana/loki:{{ monitoring_versions.loki }}
+    container_name: loki
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    ports: ["127.0.0.1:3100:3100"]
+
+  alloy:
+    <<: *defaults
+    image: grafana/alloy:{{ monitoring_versions.alloy }}
+    container_name: alloy
+    # Reads the Docker socket and host log files, so it runs as root.
+    user: "0"
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/log/nginx:/var/log/nginx:ro
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      - alloy-data:/var/lib/alloy/data
+    ports: ["127.0.0.1:12345:12345"]
+
+  grafana:
+    <<: *defaults
+    image: grafana/grafana:{{ monitoring_versions.grafana }}
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_COOKIE_SECURE: "{{ 'true' if monitoring_grafana_root_url.startswith('https') else 'false' }}"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+{% if monitoring_grafana_root_url %}
+      GF_SERVER_ROOT_URL: "{{ monitoring_grafana_root_url }}"
+{% endif %}
+      GF_LOG_MODE: console
+      GF_LOG_CONSOLE_FORMAT: json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./secrets/grafana_admin_password:/run/secrets/grafana_admin_password:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:{{ monitoring_grafana_port }}:3000"]
+
+  node-exporter:
+    image: prom/node-exporter:{{ monitoring_versions.node_exporter }}
+    container_name: node-exporter
+    restart: unless-stopped
+    network_mode: host
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --collector.textfile.directory=/host/var/lib/node_exporter/textfile
+      - --collector.systemd
+      - --web.listen-address=:9100
+    volumes:
+      - /:/host:ro,rslave
+      - /run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket:ro
+    labels:
+      platform.service: monitoring
+
+  cadvisor:
+    <<: *defaults
+    image: gcr.io/cadvisor/cadvisor:{{ monitoring_versions.cadvisor }}
+    container_name: cadvisor
+    privileged: true
+    security_opt: []
+    devices: ["/dev/kmsg"]
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=platform.service,platform.env,platform.version,platform.replica,com.docker.compose.service
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+
+{% if monitoring_postgres_enabled %}
+  postgres-exporter:
+    <<: *defaults
+    image: quay.io/prometheuscommunity/postgres-exporter:{{ monitoring_versions.postgres_exporter }}
+    container_name: postgres-exporter
+    environment:
+      DATA_SOURCE_URI: "postgres:5432/postgres?sslmode=disable"
+      DATA_SOURCE_USER: postgres_exporter
+      DATA_SOURCE_PASS_FILE: /run/secrets/postgres_exporter_password
+    command: ["--collector.stat_statements"]
+    volumes:
+      - ./secrets/postgres_exporter_password:/run/secrets/postgres_exporter_password:ro
+{% endif %}
+
+{% if monitoring_redis_enabled %}
+  redis-exporter:
+    <<: *defaults
+    image: oliver006/redis_exporter:{{ monitoring_versions.redis_exporter }}
+    container_name: redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_PASSWORD: "{{ monitoring_redis_password }}"
+{% endif %}
+
+{% if monitoring_nginx_enabled %}
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:{{ monitoring_versions.nginx_exporter }}
+    container_name: nginx-exporter
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - --nginx.scrape-uri={{ monitoring_nginx_status_url }}
+      - --web.listen-address=:9113
+    labels:
+      platform.service: monitoring
+{% endif %}
+
+  blackbox:
+    <<: *defaults
+    image: prom/blackbox-exporter:{{ monitoring_versions.blackbox_exporter }}
+    container_name: blackbox
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  loki-data:
+  alloy-data:
+  grafana-data:
+
+networks:
+  platform:
+    name: {{ monitoring_network }}
+    external: true

@@ -1,0 +1,11 @@
+# os_patch: full OS package upgrade, run on demand by the infra pipeline
+# (component "os_patch"). Security updates also arrive daily through
+# unattended-upgrades (role base); this applies everything else.
+os_patch_upgrade: dist     # dist | safe | full
+os_patch_autoremove: true
+# reboot: never | when_required | always
+os_patch_reboot: when_required
+os_patch_reboot_timeout: 900
+# Hold these packages back (e.g. docker-ce during a busy week).
+os_patch_hold: []
+os_patch_textfile_dir: /var/lib/node_exporter/textfile

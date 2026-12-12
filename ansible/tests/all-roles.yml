@@ -1,0 +1,15 @@
+# Syntax-check harness used by self-test.yml (never run against a server).
+- name: Syntax check every shared role
+  hosts: all
+  gather_facts: false
+  roles:
+    - base
+    - os_patch
+    - docker
+    - golang
+    - postgres
+    - redis
+    - nginx
+    - app_service
+    - static_site
+    - monitoring

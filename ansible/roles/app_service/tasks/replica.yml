@@ -1,0 +1,99 @@
+- name: "{{ app_name }}-{{ replica_index }}: current container"
+  community.docker.docker_container_info:
+    name: "{{ app_name }}-{{ replica_index }}"
+  register: app_replica_info
+
+- name: "{{ app_name }}-{{ replica_index }}: take out of the load balancer"
+  ansible.builtin.include_tasks: upstream.yml
+  vars:
+    app_down_port: "{{ replica_port }}"
+  when: app_replica_ports | length > 1 and app_replica_info.exists
+
+- name: "{{ app_name }}-{{ replica_index }}: let in-flight requests finish"
+  ansible.builtin.pause:
+    seconds: "{{ app_drain_seconds }}"
+  when: app_replica_ports | length > 1 and app_replica_info.exists and not ansible_check_mode
+
+- name: "{{ app_name }}-{{ replica_index }}: replace and verify"
+  block:
+    - name: "{{ app_name }}-{{ replica_index }}: run {{ app_version }}"
+      community.docker.docker_container:
+        name: "{{ app_name }}-{{ replica_index }}"
+        image: "{{ app_image_ref }}"
+        state: started
+        restart_policy: unless-stopped
+        env: "{{ app_env | dict2items | map(attribute='key') | zip(app_env | dict2items | map(attribute='value') | map('string')) | community.general.dict }}"
+        published_ports: ["127.0.0.1:{{ replica_port }}:{{ app_container_port }}"]
+        networks:
+          - name: "{{ app_network }}"
+        networks_cli_compatible: true
+        memory: "{{ app_memory_limit }}"
+        cpus: "{{ app_cpus | float }}"
+        stop_timeout: "{{ app_stop_timeout }}"
+        security_opts: ["no-new-privileges:true"]
+        read_only: true
+        tmpfs: ["/tmp"]
+        labels:
+          platform.service: "{{ app_name }}"
+          platform.env: "{{ app_environment }}"
+          platform.version: "{{ app_version }}"
+          platform.replica: "{{ replica_index | string }}"
+        log_driver: json-file
+        log_options: { max-size: 20m, max-file: "5" }
+      no_log: true
+
+    - name: "{{ app_name }}-{{ replica_index }}: wait until ready ({{ app_health_path }})"
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ replica_port }}{{ app_health_path }}"
+        status_code: 200
+      register: app_ready
+      until: app_ready.status == 200
+      retries: "{{ app_health_retries }}"
+      delay: 3
+      when: not ansible_check_mode
+
+  rescue:
+    - name: "{{ app_name }}-{{ replica_index }}: logs of the failed container"
+      ansible.builtin.command: docker logs --tail 80 {{ app_name }}-{{ replica_index }}
+      register: app_failed_logs
+      changed_when: false
+      failed_when: false
+
+    - name: "{{ app_name }}-{{ replica_index }}: roll back to the previous image"
+      community.docker.docker_container:
+        name: "{{ app_name }}-{{ replica_index }}"
+        image: "{{ app_previous_image }}"
+        state: started
+        restart_policy: unless-stopped
+        env: "{{ app_env | dict2items | map(attribute='key') | zip(app_env | dict2items | map(attribute='value') | map('string')) | community.general.dict }}"
+        published_ports: ["127.0.0.1:{{ replica_port }}:{{ app_container_port }}"]
+        networks:
+          - name: "{{ app_network }}"
+        networks_cli_compatible: true
+        memory: "{{ app_memory_limit }}"
+        cpus: "{{ app_cpus | float }}"
+        stop_timeout: "{{ app_stop_timeout }}"
+        security_opts: ["no-new-privileges:true"]
+        read_only: true
+        tmpfs: ["/tmp"]
+        labels:
+          platform.service: "{{ app_name }}"
+          platform.env: "{{ app_environment }}"
+          platform.version: rollback
+          platform.replica: "{{ replica_index | string }}"
+      when: app_previous_image | length > 0
+      no_log: true
+
+    - name: Put every replica back in the load balancer
+      ansible.builtin.include_tasks: upstream.yml
+
+    - name: Deploy failed
+      ansible.builtin.fail:
+        msg: |
+          {{ app_name }}-{{ replica_index }} did not become ready with {{ app_image_ref }}.
+          {{ 'Rolled back to ' + app_previous_image + '.' if app_previous_image | length > 0 else 'No previous image to roll back to.' }}
+          Last log lines:
+          {{ app_failed_logs.stdout | default('') }}
+
+- name: "{{ app_name }}-{{ replica_index }}: back in the load balancer"
+  ansible.builtin.include_tasks: upstream.yml

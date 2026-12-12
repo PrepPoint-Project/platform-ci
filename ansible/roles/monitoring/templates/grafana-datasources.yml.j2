@@ -1,0 +1,36 @@
+# Managed by Ansible (platform-ci role monitoring).
+apiVersion: 1
+prune: true
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: {{ monitoring_scrape_interval }}
+      exemplarTraceIdDestinations: []
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      maxLines: 2000
+      # Click a request_id in any log line to see every line of that request.
+      derivedFields:
+        - name: request_id
+          matcherType: regex
+          matcherRegex: '"request_id":"([^"]+)"'
+          datasourceUid: loki
+          url: '{env=~".+"} |= "${__value.raw}"'
+          urlDisplayLabel: All logs of this request
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false

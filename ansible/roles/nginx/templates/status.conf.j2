@@ -1,0 +1,6 @@
+# Managed by Ansible (platform-ci role nginx). Local only: nginx exporter.
+server {
+    listen 127.0.0.1:{{ nginx_stub_status_port }};
+    access_log off;
+    location = /stub_status { stub_status; }
+}

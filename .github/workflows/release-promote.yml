@@ -1,0 +1,126 @@
+# Reusable release promotion: after PVT on production succeeded, merge the
+# release branch into main and tag it.
+#
+#  1. Checks that the latest run of every listed deploy workflow on the
+#     release branch succeeded (that run includes production PVT), and that the
+#     newest of them deployed the branch's current commit.
+#  2. Waits for a human sign-off: the job runs in the `signoff-environment`
+#     GitHub Environment, which has required reviewers.
+#  3. Opens (or reuses) the PR release-<id> → main, waits for its required
+#     checks, merges it with a merge commit and pushes the tag v<id>.
+#
+# Uses a bot token (RELEASE_BOT_TOKEN: fine-grained PAT or GitHub App token with
+# contents + pull-requests write) because PRs opened with the default
+# GITHUB_TOKEN do not trigger the required checks.
+name: release-promote
+
+on:
+  workflow_call:
+    inputs:
+      release-branch:
+        type: string
+        required: true
+      main-branch:
+        type: string
+        default: main
+      release-pattern:
+        type: string
+        default: '^release-[A-Za-z0-9][A-Za-z0-9._-]*$'
+      deploy-workflows:
+        description: Deploy workflow file names that must be green on the release branch, space separated
+        type: string
+        required: true
+      signoff-environment:
+        type: string
+        default: release-signoff
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  gate:
+    name: production deploys and PVT are green
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.release-branch }}
+          PATTERN: ${{ inputs.release-pattern }}
+          WORKFLOWS: ${{ inputs.deploy-workflows }}
+        run: |
+          [[ "$BRANCH" =~ $PATTERN ]] || { echo "::error::'$BRANCH' is not a release branch"; exit 1; }
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/$BRANCH" --jq .commit.sha)
+          echo "sha=$head" >> "$GITHUB_OUTPUT"
+          newest_sha=""; newest_at=""; found=0
+          for wf in $WORKFLOWS; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?branch=$BRANCH&per_page=20" \
+                  --jq '[.workflow_runs[] | select(.status=="completed")][0] // empty')
+            if [ -z "$run" ]; then echo "• $wf: no runs on $BRANCH (nothing to deploy)"; continue; fi
+            found=1
+            concl=$(jq -r .conclusion <<<"$run"); sha=$(jq -r .head_sha <<<"$run"); at=$(jq -r .updated_at <<<"$run")
+            echo "• $wf: $concl at ${sha::12} ($at) $(jq -r .html_url <<<"$run")"
+            [ "$concl" = "success" ] || { echo "::error::latest $wf run on $BRANCH is '$concl'"; exit 1; }
+            if [[ "$at" > "$newest_at" ]]; then newest_at=$at; newest_sha=$sha; fi
+          done
+          [ "$found" = 1 ] || { echo "::error::no deploy has run on $BRANCH"; exit 1; }
+          [ "$newest_sha" = "$head" ] || {
+            echo "::error::$BRANCH head ${head::12} was never deployed (last deploy was ${newest_sha::12}). Run the deploy workflow for it first."; exit 1; }
+          echo "✅ $BRANCH at ${head::12} is deployed and verified" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: merge ${{ inputs.release-branch }} → ${{ inputs.main-branch }}
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.signoff-environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release-branch }}
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
+
+      - name: Open or reuse the release PR
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
+          BRANCH: ${{ inputs.release-branch }}
+          MAIN: ${{ inputs.main-branch }}
+        run: |
+          num=$(gh pr list --head "$BRANCH" --base "$MAIN" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$num" ]; then
+            gh pr create --head "$BRANCH" --base "$MAIN" \
+              --title "Release $BRANCH" \
+              --body "Production deploy and PVT passed for \`$BRANCH\` at ${{ needs.gate.outputs.sha }}. Signed off in run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            num=$(gh pr list --head "$BRANCH" --base "$MAIN" --state open --json number --jq '.[0].number')
+          fi
+          echo "number=$num" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for required checks
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
+        run: |
+          sleep 15
+          gh pr checks "${{ steps.pr.outputs.number }}" --watch --required --interval 15 || {
+            echo "::error::required checks failed on the release PR"; exit 1; }
+
+      - name: Merge and tag
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN || github.token }}
+          BRANCH: ${{ inputs.release-branch }}
+        run: |
+          gh pr merge "${{ steps.pr.outputs.number }}" --merge --match-head-commit "${{ needs.gate.outputs.sha }}"
+          git config user.name "release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          # Tag v<id> (release-2026.12.1 -> v2026.12.1); a tag named like the
+          # branch would make "release-…" ambiguous in git.
+          tag="v${BRANCH#release-}"
+          git tag -a "$tag" "${{ needs.gate.outputs.sha }}" -m "Released $BRANCH"
+          git push origin "refs/tags/$tag"
+          echo "🚀 $BRANCH merged into ${{ inputs.main-branch }} and tagged $tag" >> "$GITHUB_STEP_SUMMARY"

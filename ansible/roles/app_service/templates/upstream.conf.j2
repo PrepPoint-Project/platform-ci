@@ -1,0 +1,8 @@
+# Managed by Ansible (platform-ci role app_service): {{ app_name }} replicas.
+upstream {{ app_name }} {
+    {{ app_lb_method }};
+{% for p in app_replica_ports %}
+    server 127.0.0.1:{{ p }} max_fails=3 fail_timeout=10s{{ ' down' if (app_down_port | default(0) | int) == p else '' }};
+{% endfor %}
+    keepalive 32;
+}

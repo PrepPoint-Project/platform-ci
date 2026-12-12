@@ -1,0 +1,97 @@
+# Managed by Ansible (platform-ci role nginx): site {{ site.name }}.
+{% set cert_dir = '/etc/letsencrypt/live/' + site.server_names[0] %}
+{% set tls_ready = (site.tls | default(nginx_tls_enabled)) and (site.name in nginx_sites_with_cert) %}
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{ site.server_names | join(' ') }};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root {{ nginx_acme_root }};
+    }
+{% if tls_ready %}
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    # "listen ... http2" works on nginx 1.24 (Ubuntu 24.04); newer versions
+    # prefer "http2 on;" but still accept this form.
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name {{ site.server_names | join(' ') }};
+    ssl_certificate {{ cert_dir }}/fullchain.pem;
+    ssl_certificate_key {{ cert_dir }}/privkey.pem;
+    add_header Strict-Transport-Security "max-age={{ nginx_hsts_max_age }}; includeSubDomains" always;
+{% endif %}
+    include /etc/nginx/snippets/security-headers.conf;
+{% if site.csp | default('') %}
+    add_header Content-Security-Policy "{{ site.csp }}" always;
+{% endif %}
+{% if site.noindex | default(false) %}
+    add_header X-Robots-Tag "noindex, nofollow" always;
+{% endif %}
+{% if site.basic_auth_users | default([]) | length > 0 %}
+    auth_basic "Restricted";
+    auth_basic_user_file /etc/nginx/htpasswd/{{ site.name }};
+{% endif %}
+{% if site.static_root is defined %}
+
+    root {{ site.static_root }};
+    index index.html;
+
+    # add_header in a location replaces the server's headers, so locations that
+    # set Cache-Control repeat the security headers.
+    # Fingerprinted build assets never change: cache for a year.
+    location /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+{% if tls_ready %}
+        add_header Strict-Transport-Security "max-age={{ nginx_hsts_max_age }}; includeSubDomains" always;
+{% endif %}
+        try_files $uri =404;
+    }
+    location = /version.json {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+{% if tls_ready %}
+        add_header Strict-Transport-Security "max-age={{ nginx_hsts_max_age }}; includeSubDomains" always;
+{% endif %}
+        try_files $uri =404;
+    }
+    location = /index.html {
+        include /etc/nginx/snippets/security-headers.conf;
+{% if site.csp | default('') %}
+        add_header Content-Security-Policy "{{ site.csp }}" always;
+{% endif %}
+        add_header Cache-Control "no-cache" always;
+{% if tls_ready %}
+        add_header Strict-Transport-Security "max-age={{ nginx_hsts_max_age }}; includeSubDomains" always;
+{% endif %}
+    }
+{% endif %}
+{% for loc in site.locations | default([]) %}
+
+    location {{ loc.path }} {
+{% if nginx_limit_req_rate != '0' %}
+        limit_req zone=perip burst={{ nginx_limit_req_burst }} nodelay;
+{% endif %}
+        include /etc/nginx/snippets/proxy.conf;
+{% if loc.websocket | default(false) %}
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+{% endif %}
+        proxy_pass {{ ('http://' + loc.upstream) if loc.upstream is defined else loc.proxy_pass }};
+    }
+{% endfor %}
+{% if site.static_root is defined and site.spa | default(false) %}
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+{% elif site.static_root is defined %}
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+{% endif %}
+}

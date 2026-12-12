@@ -1,0 +1,117 @@
+- name: Grafana admin password is set
+  ansible.builtin.assert:
+    that: monitoring_grafana_admin_password | length >= 12
+    fail_msg: Set monitoring_grafana_admin_password (12+ characters) in the environment's vault file.
+    quiet: true
+
+- name: Folders
+  ansible.builtin.file:
+    path: "{{ monitoring_dir }}/{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode | default('0755') }}"
+  loop:
+    - { path: "" , mode: "0750" }
+    - { path: prometheus }
+    - { path: prometheus/rules }
+    - { path: targets }
+    - { path: secrets, mode: "0750" }
+    - { path: alertmanager }
+    - { path: loki }
+    - { path: alloy }
+    - { path: blackbox }
+    - { path: grafana/provisioning/datasources }
+    - { path: grafana/provisioning/dashboards }
+    - { path: grafana/dashboards/platform }
+    - { path: grafana/dashboards/project }
+  loop_control:
+    label: "{{ item.path or monitoring_dir }}"
+
+# Secrets are files inside a root-only folder; the containers read them
+# through read-only bind mounts (file mode 0644 so non-root images can read).
+- name: Secret files
+  ansible.builtin.copy:
+    dest: "{{ monitoring_dir }}/secrets/{{ item.name }}"
+    content: "{{ item.value }}"
+    mode: "0644"
+  loop:
+    - { name: grafana_admin_password, value: "{{ monitoring_grafana_admin_password }}" }
+    - { name: postgres_exporter_password, value: "{{ monitoring_postgres_password }}" }
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+
+- name: Configuration files
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ monitoring_dir }}/{{ item.dest }}"
+    mode: "{{ item.mode | default('0644') }}"
+  loop:
+    - { src: compose.yml.j2, dest: compose.yml, mode: "0640" }
+    - { src: prometheus.yml.j2, dest: prometheus/prometheus.yml }
+    - { src: alertmanager.yml.j2, dest: alertmanager/alertmanager.yml }
+    - { src: loki.yml.j2, dest: loki/loki.yml }
+    - { src: config.alloy.j2, dest: alloy/config.alloy }
+    - { src: blackbox.yml.j2, dest: blackbox/blackbox.yml }
+    - { src: grafana-datasources.yml.j2, dest: grafana/provisioning/datasources/datasources.yml }
+    - { src: grafana-dashboards.yml.j2, dest: grafana/provisioning/dashboards/dashboards.yml }
+  loop_control:
+    label: "{{ item.dest }}"
+  register: monitoring_config
+
+- name: Platform alert rules
+  ansible.builtin.copy:
+    src: rules/
+    dest: "{{ monitoring_dir }}/prometheus/rules/"
+    mode: "0644"
+  register: monitoring_rules_platform
+
+- name: Project alert rules
+  ansible.builtin.copy:
+    src: "{{ monitoring_extra_rules_dir }}/"
+    dest: "{{ monitoring_dir }}/prometheus/rules/"
+    mode: "0644"
+  when: monitoring_extra_rules_dir | length > 0
+  register: monitoring_rules_project
+
+- name: Platform dashboards
+  ansible.builtin.copy:
+    src: dashboards/
+    dest: "{{ monitoring_dir }}/grafana/dashboards/platform/"
+    mode: "0644"
+
+- name: Project dashboards
+  ansible.builtin.copy:
+    src: "{{ monitoring_extra_dashboards_dir }}/"
+    dest: "{{ monitoring_dir }}/grafana/dashboards/project/"
+    mode: "0644"
+  when: monitoring_extra_dashboards_dir | length > 0
+
+- name: Stack up
+  community.docker.docker_compose_v2:
+    project_src: "{{ monitoring_dir }}"
+    state: present
+    remove_orphans: true
+    wait: true
+    wait_timeout: 240
+  register: monitoring_stack
+
+- name: Restart components whose configuration changed
+  ansible.builtin.command: docker restart {{ item }}
+  loop: >-
+    {{ monitoring_config.results | selectattr('changed') | map(attribute='item.dest')
+       | map('regex_replace', '^(prometheus|alertmanager|loki|alloy|blackbox)/.*$', '\1')
+       | map('regex_replace', '^grafana/.*$', 'grafana')
+       | reject('equalto', 'compose.yml') | unique | list }}
+  when: not monitoring_stack.changed
+
+- name: Validate the rules and reload Prometheus
+  when: monitoring_rules_platform.changed or (monitoring_rules_project.changed | default(false))
+  block:
+    - name: promtool check rules
+      ansible.builtin.shell: docker exec prometheus sh -c 'promtool check rules /etc/prometheus/rules/*.yml'
+      changed_when: false
+    - name: Reload Prometheus
+      ansible.builtin.uri:
+        url: http://127.0.0.1:9090/-/reload
+        method: POST
+        status_code: [200]

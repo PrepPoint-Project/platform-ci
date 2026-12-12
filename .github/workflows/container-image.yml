@@ -1,0 +1,135 @@
+# Reusable container build: buildx with layer cache, version stamping, SBOM and
+# provenance attestations, vulnerability scan (Trivy), and push to GitHub
+# Container Registry. Returns the immutable digest; deploys use the digest,
+# never a moving tag, so staging and production run the exact same image.
+name: container-image
+
+on:
+  workflow_call:
+    inputs:
+      image-name:
+        description: Repository name under ghcr.io/<owner>/, e.g. testplatform-api
+        type: string
+        required: true
+      context:
+        type: string
+        default: "."
+      dockerfile:
+        description: Path to the Dockerfile (default <context>/Dockerfile)
+        type: string
+        default: ""
+      version:
+        description: Release id stamped into the image (build-arg VERSION and a tag)
+        type: string
+        required: true
+      build-args:
+        description: Extra build args, one KEY=value per line
+        type: string
+        default: ""
+      push:
+        description: Push to the registry (false = build and scan only, e.g. on feature branches)
+        type: boolean
+        default: true
+      scan-severity:
+        description: Trivy fails the build on fixable findings of these severities
+        type: string
+        default: CRITICAL,HIGH
+      platforms:
+        type: string
+        default: linux/amd64
+    outputs:
+      image:
+        description: Image repository, e.g. ghcr.io/acme/testplatform-api
+        value: ${{ jobs.build.outputs.image }}
+      digest:
+        description: sha256 digest of the pushed image
+        value: ${{ jobs.build.outputs.digest }}
+      ref:
+        description: Pinned reference image@digest (empty when not pushed)
+        value: ${{ jobs.build.outputs.ref }}
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      image: ${{ steps.names.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+      ref: ${{ inputs.push && format('{0}@{1}', steps.names.outputs.image, steps.build.outputs.digest) || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: names
+        name: Image name (registry paths must be lower case)
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${{ inputs.image-name }}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: inputs.push
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.names.outputs.image }}
+          tags: |
+            type=raw,value=${{ inputs.version }}
+            type=sha,format=short
+            type=ref,event=branch
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile != '' && inputs.dockerfile || format('{0}/Dockerfile', inputs.context) }}
+          platforms: ${{ inputs.platforms }}
+          push: ${{ inputs.push }}
+          load: ${{ !inputs.push }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ inputs.version }}
+            COMMIT=${{ github.sha }}
+            ${{ inputs.build-args }}
+          cache-from: type=gha,scope=${{ inputs.image-name }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.image-name }}
+          provenance: ${{ inputs.push }}
+          sbom: ${{ inputs.push }}
+
+      - name: Scan image (Trivy)
+        # Tags before 0.35.0 were compromised in March 2026 (GHSA-69fq-xp46-6x23);
+        # v0.36.0 is an immutable release. Pin a commit SHA for extra safety.
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ inputs.push && format('{0}@{1}', steps.names.outputs.image, steps.build.outputs.digest) || format('{0}:{1}', steps.names.outputs.image, inputs.version) }}
+          severity: ${{ inputs.scan-severity }}
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+      - name: Build provenance attestation
+        if: inputs.push
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.names.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Summary
+        run: |
+          {
+            echo "### Image"
+            echo "- version: \`${{ inputs.version }}\`"
+            echo "- digest: \`${{ steps.build.outputs.digest }}\`"
+            echo "- pushed: ${{ inputs.push }}"
+          } >> "$GITHUB_STEP_SUMMARY"
