@@ -7,7 +7,7 @@
 # (required reviewers) stop production changes until someone signs off.
 #
 # Caller example:
-#   uses: OWNER/platform-ci/.github/workflows/ansible.yml@v1
+#   uses: PrepPoint-Project/platform-ci/.github/workflows/ansible.yml@v1
 #   with: { environment: staging, playbook: deploy/ansible/playbooks/backend-infra.yml }
 #   secrets: inherit
 name: ansible
@@ -62,7 +62,7 @@ on:
       platform-repository:
         description: Repository that holds the shared Ansible roles
         type: string
-        default: OWNER/platform-ci
+        default: PrepPoint-Project/platform-ci
       platform-ref:
         description: Tag or branch of platform-ci to use (pin a release tag)
         type: string

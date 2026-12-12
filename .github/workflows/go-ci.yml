@@ -3,7 +3,7 @@
 #
 #   jobs:
 #     go:
-#       uses: OWNER/platform-ci/.github/workflows/go-ci.yml@v1
+#       uses: PrepPoint-Project/platform-ci/.github/workflows/go-ci.yml@v1
 #       with: { working-directory: backend }
 name: go-ci
 
