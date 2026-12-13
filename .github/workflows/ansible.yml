@@ -99,10 +99,10 @@ jobs:
       ANSIBLE_HOST_KEY_CHECKING: "True"
       ANSIBLE_ROLES_PATH: ${{ github.workspace }}/.platform-ci/ansible/roles
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Check out shared roles (${{ inputs.platform-repository }}@${{ inputs.platform-ref }})
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: ${{ inputs.platform-repository }}
           ref: ${{ inputs.platform-ref }}

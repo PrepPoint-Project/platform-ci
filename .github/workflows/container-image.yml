@@ -63,7 +63,7 @@ jobs:
       digest: ${{ steps.build.outputs.digest }}
       ref: ${{ inputs.push && format('{0}@{1}', steps.names.outputs.image, steps.build.outputs.digest) || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - id: names
         name: Image name (registry paths must be lower case)

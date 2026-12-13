@@ -80,7 +80,7 @@ jobs:
     timeout-minutes: 30
     environment: ${{ inputs.signoff-environment }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.release-branch }}
           fetch-depth: 0
