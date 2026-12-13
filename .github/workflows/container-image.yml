@@ -37,6 +37,13 @@ on:
       platforms:
         type: string
         default: linux/amd64
+      attest:
+        description: >-
+          Signed build-provenance attestation. GitHub stores attestations only for
+          public repositories or on GitHub Enterprise Cloud; "auto" attests only
+          when the calling repository is public. Use "always" or "never" to force.
+        type: string
+        default: auto
     outputs:
       image:
         description: Image repository, e.g. ghcr.io/acme/testplatform-api
@@ -118,7 +125,9 @@ jobs:
           format: table
 
       - name: Build provenance attestation
-        if: inputs.push
+        if: >-
+          inputs.push && (inputs.attest == 'always' ||
+          (inputs.attest == 'auto' && github.event.repository.visibility == 'public'))
         uses: actions/attest-build-provenance@v2
         with:
           subject-name: ${{ steps.names.outputs.image }}
