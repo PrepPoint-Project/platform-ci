@@ -87,6 +87,12 @@
     mode: "0644"
   loop: [20auto-upgrades, 52unattended-upgrades-local]
 
+- name: journald drop-in folder (not present on every image)
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    mode: "0755"
+
 - name: journald size limit
   ansible.builtin.copy:
     dest: /etc/systemd/journald.conf.d/10-size.conf

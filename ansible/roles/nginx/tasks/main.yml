@@ -101,6 +101,12 @@
         label: "{{ item.server_names | join(', ') }}"
       register: nginx_certbot
 
+    - name: certbot deploy-hook folder
+      ansible.builtin.file:
+        path: /etc/letsencrypt/renewal-hooks/deploy
+        state: directory
+        mode: "0755"
+
     - name: Reload nginx after certificate renewals
       ansible.builtin.copy:
         dest: /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
