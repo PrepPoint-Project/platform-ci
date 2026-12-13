@@ -34,21 +34,18 @@
     recreate: "{{ 'always' if postgres_compose.changed else 'auto' }}"
 
 - name: Application logins and databases
-  ansible.builtin.shell: |
-    set -euo pipefail
-    docker exec -i postgres psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
-    DO $$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{{ item.user }}') THEN
-        CREATE ROLE "{{ item.user }}" LOGIN;
-      END IF;
-    END $$;
-    ALTER ROLE "{{ item.user }}" WITH LOGIN PASSWORD '{{ item.password | replace("'", "''") }}';
-    SELECT 'CREATE DATABASE "{{ item.name }}" OWNER "{{ item.user }}"'
-    WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '{{ item.name }}')\gexec
-    SQL
-  args:
-    executable: /bin/bash
+  # SQL goes in on stdin and the values as psql variables (quoted by
+  # format() with %I / %L), so no shell quoting or splitting is involved
+  # and the password never appears on a command line.
+  ansible.builtin.command:
+    argv: [docker, exec, -i, postgres, psql, -v, ON_ERROR_STOP=1, -U, postgres, -X, -q]
+    stdin: |
+      \set role '{{ item.user | replace("\\", "\\\\") | replace("'", "''") }}'
+      \set pw '{{ item.password | replace("\\", "\\\\") | replace("'", "''") }}'
+      \set db '{{ item.name | replace("\\", "\\\\") | replace("'", "''") }}'
+      SELECT format('CREATE ROLE %I LOGIN', :'role') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
+      SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'role', :'pw') \gexec
+      SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'role') WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'db') \gexec
   loop: "{{ postgres_databases }}"
   loop_control:
     label: "{{ item.name }}"
@@ -65,20 +62,13 @@
 
 - name: Monitoring login (read-only statistics)
   when: postgres_monitor_password | length > 0
-  ansible.builtin.shell: |
-    set -euo pipefail
-    docker exec -i postgres psql -v ON_ERROR_STOP=1 -U postgres <<'SQL'
-    DO $$
-    BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres_exporter') THEN
-        CREATE ROLE postgres_exporter LOGIN;
-      END IF;
-    END $$;
-    ALTER ROLE postgres_exporter WITH LOGIN PASSWORD '{{ postgres_monitor_password | replace("'", "''") }}';
-    GRANT pg_monitor TO postgres_exporter;
-    SQL
-  args:
-    executable: /bin/bash
+  ansible.builtin.command:
+    argv: [docker, exec, -i, postgres, psql, -v, ON_ERROR_STOP=1, -U, postgres, -X, -q]
+    stdin: |
+      \set pw '{{ postgres_monitor_password | replace("\\", "\\\\") | replace("'", "''") }}'
+      SELECT 'CREATE ROLE postgres_exporter LOGIN' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres_exporter') \gexec
+      SELECT format('ALTER ROLE postgres_exporter WITH LOGIN PASSWORD %L', :'pw') \gexec
+      GRANT pg_monitor TO postgres_exporter;
   no_log: true
   changed_when: false
 

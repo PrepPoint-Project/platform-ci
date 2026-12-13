@@ -26,15 +26,16 @@
     (os_patch_reboot == 'when_required' and os_patch_reboot_flag.stat.exists)
 
 - name: Wait for containers to be healthy again
-  ansible.builtin.shell: |
-    set -o pipefail
-    for i in $(seq 1 60); do
-      bad=$(docker ps --format '{{ "{{" }}.Names{{ "}}" }} {{ "{{" }}.Status{{ "}}" }}' | grep -Ec '\((starting|unhealthy)\)' || true)
-      [ "$bad" -eq 0 ] && exit 0
-      sleep 5
-    done
-    docker ps --format '{{ "{{" }}.Names{{ "}}" }} {{ "{{" }}.Status{{ "}}" }}'
-    exit 1
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      for i in $(seq 1 60); do
+        bad=$(docker ps --format '{{ "{{" }}.Names{{ "}}" }} {{ "{{" }}.Status{{ "}}" }}' | grep -Ec '\((starting|unhealthy)\)' || true)
+        [ "$bad" -eq 0 ] && exit 0
+        sleep 5
+      done
+      docker ps --format '{{ "{{" }}.Names{{ "}}" }} {{ "{{" }}.Status{{ "}}" }}'
+      exit 1
   args:
     executable: /bin/bash
   changed_when: false

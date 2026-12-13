@@ -39,17 +39,19 @@
   failed_when: not site_index.stat.exists
 
 - name: Switch `current` to {{ site_target | basename }} (atomic)
-  ansible.builtin.shell: |
-    set -e
-    ln -sfn "{{ site_target }}" "{{ site_root }}/current.tmp"
-    mv -Tf "{{ site_root }}/current.tmp" "{{ site_root }}/current"
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      ln -sfn "{{ site_target }}" "{{ site_root }}/current.tmp"
+      mv -Tf "{{ site_root }}/current.tmp" "{{ site_root }}/current"
   changed_when: true
   when: not ansible_check_mode
 
 - name: Old releases
-  ansible.builtin.shell: |
-    set -o pipefail
-    ls -1dt {{ site_root }}/releases/*/ | tail -n +{{ site_keep_releases + 1 }} | grep -v "{{ site_target }}/" || true
+  ansible.builtin.shell:
+    cmd: |
+      set -o pipefail
+      ls -1dt {{ site_root }}/releases/*/ | tail -n +{{ site_keep_releases + 1 }} | grep -v "{{ site_target }}/" || true
   args:
     executable: /bin/bash
   register: site_old

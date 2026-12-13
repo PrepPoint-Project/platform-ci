@@ -16,9 +16,10 @@
       when: golang_current.stdout | default('') != 'go' + golang_version
 
     - name: Replace the toolchain
-      ansible.builtin.shell: |
-        rm -rf {{ golang_root }}
-        tar -C {{ golang_root | dirname }} -xzf /tmp/go{{ golang_version }}.tar.gz
+      ansible.builtin.shell:
+        cmd: |
+          rm -rf {{ golang_root }}
+          tar -C {{ golang_root | dirname }} -xzf /tmp/go{{ golang_version }}.tar.gz
       changed_when: true
       when: golang_current.stdout | default('') != 'go' + golang_version
 
