@@ -14,7 +14,7 @@
     - { path: prometheus }
     - { path: prometheus/rules }
     - { path: targets }
-    - { path: secrets, mode: "0750" }
+    - { path: secrets, mode: "0751" }   # Prometheus (user nobody) must pass through to read its token file; no listing
     - { path: alertmanager }
     - { path: loki }
     - { path: alloy }
@@ -87,13 +87,34 @@
   when: monitoring_extra_dashboards_dir | length > 0
 
 - name: Stack up
-  community.docker.docker_compose_v2:
-    project_src: "{{ monitoring_dir }}"
-    state: present
-    remove_orphans: true
-    wait: true
-    wait_timeout: 240
-  register: monitoring_stack
+  block:
+    - name: Start the monitoring containers
+      community.docker.docker_compose_v2:
+        project_src: "{{ monitoring_dir }}"
+        state: present
+        remove_orphans: true
+        wait: true
+        wait_timeout: 240
+      register: monitoring_stack
+  rescue:
+    - name: Why the stack did not come up (state, start errors and logs of containers that are not running)
+      ansible.builtin.shell:
+        cmd: |
+          cd {{ monitoring_dir }}
+          echo "== containers"; docker compose ps -a --format 'table {{ '{{' }}.Name{{ '}}' }}\t{{ '{{' }}.State{{ '}}' }}\t{{ '{{' }}.Status{{ '}}' }}'
+          for c in $(docker compose ps -a --format '{{ '{{' }}.Name{{ '}}' }} {{ '{{' }}.State{{ '}}' }}' | awk '$2 != "running" {print $1}'); do
+            echo "== $c: start error"; docker inspect --format '{{ '{{' }}.State.Error{{ '}}' }}' "$c"
+            echo "== $c: last log lines"; docker logs --tail 20 "$c" 2>&1
+          done
+        executable: /bin/bash
+      register: monitoring_diag
+      changed_when: false
+    - name: Diagnosis
+      ansible.builtin.debug:
+        msg: "{{ monitoring_diag.stdout_lines }}"
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: The monitoring stack did not come up; see the diagnosis above.
 
 - name: Restart components whose configuration changed
   ansible.builtin.command: docker restart {{ item }}

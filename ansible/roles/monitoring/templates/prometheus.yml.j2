@@ -66,10 +66,10 @@ scrape_configs:
 {% if app.token | default(true) %}
     authorization:
       type: Bearer
-      credentials_file: /etc/prometheus/secrets/{{ app.name }}_metrics_token
+      credentials_file: /etc/prometheus-secrets/{{ app.name }}_metrics_token
 {% endif %}
     file_sd_configs:
-      - files: ["/etc/prometheus/targets/{{ app.name }}.json"]
+      - files: ["/etc/prometheus-targets/{{ app.name }}.json"]
         refresh_interval: 30s
 {% endfor %}
 
