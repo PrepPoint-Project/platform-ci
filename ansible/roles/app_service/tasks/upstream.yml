@@ -8,6 +8,6 @@
   register: app_upstream
 
 - name: Reload nginx
-  ansible.builtin.shell: nginx -t && systemctl reload nginx
+  ansible.builtin.shell: nginx -t && systemctl reload-or-restart nginx
   when: app_upstream is changed
   changed_when: true

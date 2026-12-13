@@ -22,6 +22,6 @@
   register: nginx_site_files
 
 - name: Test and reload nginx
-  ansible.builtin.shell: nginx -t && systemctl reload nginx
+  ansible.builtin.shell: nginx -t && systemctl reload-or-restart nginx
   when: nginx_site_files is changed
   changed_when: true
