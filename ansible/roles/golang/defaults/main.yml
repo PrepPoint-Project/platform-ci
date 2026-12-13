@@ -2,6 +2,6 @@
 # container images and are built in CI with the version in versions.yml.
 # Turn it on to run Go tools on the server (debugging, one-off scripts).
 golang_install: false
-golang_version: "1.27.4"
+golang_version: "1.27.5"
 golang_arch: "{{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'amd64' }}"
 golang_root: /usr/local/go
