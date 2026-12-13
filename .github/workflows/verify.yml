@@ -13,9 +13,11 @@ on:
         type: string
         required: true
       base-url:
-        description: Public URL of the environment, e.g. https://app.example.com
+        description: >-
+          Public URL of the environment, e.g. https://app.example.com. Empty: the
+          variable BASE_URL of the GitHub Environment (or repository) is used.
         type: string
-        required: true
+        default: ""
       script:
         description: Node script in the caller repo, e.g. qa/pvt.mjs
         type: string
@@ -42,7 +44,7 @@ jobs:
     timeout-minutes: 20
     environment:
       name: ${{ inputs.environment }}
-      url: ${{ inputs.base-url }}
+      url: ${{ inputs.base-url || vars.BASE_URL }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
@@ -50,13 +52,19 @@ jobs:
           node-version: ${{ inputs.node-version }}
       - name: Run ${{ inputs.script }}
         env:
-          BASE_URL: ${{ inputs.base-url }}
+          # The caller's value, else the environment's (or repository's) BASE_URL
+          # variable: environment variables are visible here, not in the caller.
+          BASE_URL: ${{ inputs.base-url || vars.BASE_URL }}
           EXPECTED_VERSION: ${{ inputs.expected-version }}
           # Credentials the checks may need (e.g. a PVT admin), from the environment's secrets.
           PVT_ADMIN_EMAIL: ${{ secrets.PVT_ADMIN_EMAIL }}
           PVT_ADMIN_PASSWORD: ${{ secrets.PVT_ADMIN_PASSWORD }}
           METRICS_TOKEN: ${{ secrets.METRICS_TOKEN }}
         run: |
+          if [ -z "$BASE_URL" ]; then
+            echo "::error::No base URL. Set the variable BASE_URL in the '${{ inputs.environment }}' environment (Settings > Environments), or pass base-url."
+            exit 1
+          fi
           n=0
           until node "${{ inputs.script }}"; do
             n=$((n+1))
